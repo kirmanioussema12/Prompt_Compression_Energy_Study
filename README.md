@@ -67,8 +67,8 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [x] **Step 0** — folder, venv, dependencies, `torch.cuda.is_available()`, git + GitHub remote
 - [x] **Step 1** — `energy/` module + dummy 2 s GPU workload energy test (NVML)
 - [x] **Step 2** — `models/hf_runner.py` with Qwen2.5-0.5B-Instruct, prefill/decode timing
-- [ ] **Step 3** — download 4 datasets, build `data/processed/*_pilot30.jsonl`
-- [ ] **Step 4** — `evaluation/` metrics + unit tests
+- [x] **Step 3** - download 4 datasets, build `data/processed/*_pilot30.jsonl`
+- [x] **Step 4** - `evaluation/` metrics + unit tests
 - [ ] **Step 5** — `identity` baseline pipeline on 5 samples/dataset
 - [ ] **Step 6** — `head_tail` and `bm25` compressors
 - [ ] **Step 7** — `llmlingua2` compressor
@@ -149,3 +149,14 @@ Pilot set sizes and Qwen2.5 tokenizer counts (recorded in `experiments/results/s
 | govreport | 30 | 2602.5 (1244–2968) | 7 | 2638.5 (1280–3004) |
 
 All 120 samples have non-empty context/query/gold, unique ids and valid UTF-8; every prompt fits the 4096-token static cache with `max_new_tokens=512`. Total unit tests: 24 passing (5 new dataset-builder tests).
+
+## Step 4 — evaluation metrics (done)
+
+`src/pcbench/evaluation/`:
+- `qa.py` — SQuAD-style normalization + Exact Match + token F1 (HotpotQA reports F1 as the scalar quality score, EM kept in details).
+- `math.py` — GSM8K answer extraction (`####` marker, `\boxed{}`, "answer is X", fallback last number), comma/`.0` normalisation and numeric equality.
+- `code.py` — MBPP code extraction (longest fenced block / opening fence / first `def|class|import` line) and isolated subprocess test execution (`python -I`, temporary dir, 5 s timeout, test imports supported).
+- `summarization.py` — ROUGE-1/2/L F-measure with `rouge_score` (`use_stemmer=True`); scalar score is ROUGE-L.
+- `__init__.py` — `evaluate_prediction(prediction, sample)` dispatcher returning `quality_metric`, `quality_score`, `quality_details`.
+
+Unit tests cover known EM/F1 examples, GSM8K extraction forms, code extraction, MBPP pass/fail/syntax error/timeout/import cases, ROUGE identical/disjoint summaries, and dispatcher routing. **31 unit tests pass**.
