@@ -15,6 +15,7 @@ from pcbench.datasets import (
     load_samples_jsonl,
     save_samples_jsonl,
 )
+from pcbench.datasets.mbpp import extract_function_signature
 
 
 class FakeDataset:
@@ -98,6 +99,9 @@ def test_mbpp_context_and_metadata():
     assert s.metadata["task_id"] == 99
     assert s.metadata["test_list"] == ["assert d(2) == 4"]
     assert "Problem: double it" in s.query
+    assert s.metadata["required_signature"] == "def d(x):"
+    assert "def d(x):" in s.query
+    assert extract_function_signature("x = 1\ndef foo(a, b=2) -> int:\n    return a + b\n") == "def foo(a, b=2) -> int:"
     assert "```python\ndef add(a,b):" in s.context
     assert s.gold == "def d(x):\n    return 2*x"
 

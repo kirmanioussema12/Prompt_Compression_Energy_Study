@@ -2,9 +2,37 @@
 
 from __future__ import annotations
 
+import ast
+import re
+import textwrap
 from typing import List
 
 from .base import PromptSample
+
+
+def extract_function_signature(code: str) -> str:
+    """Return the first top-level function signature, e.g. ``def add(a, b):``.
+
+    MBPP sanitized prompts usually omit the required function name, while the
+    hidden test assertions call it by name.  Exposing only the signature in the
+    query makes automated Pass@1 evaluation well-defined without leaking the
+    reference implementation.
+    """
+    source = str(code or "")
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except SyntaxError:
+        match = re.search(
+            r"(?m)^\s*(def\s+[A-Za-z_]\w*\s*\([^)]*\)\s*(?:->[^:]+)?\s*:)",
+            source,
+        )
+        return match.group(1).strip() if match else ""
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = ast.unparse(node.args)
+            ret = f" -> {ast.unparse(node.returns)}" if node.returns is not None else ""
+            return f"def {node.name}({args}){ret}:"
+    return ""
 
 
 def format_mbpp_examples(rows) -> str:
@@ -37,16 +65,20 @@ def build_mbpp_samples(
     for i in range(n):
         row = shuffled[i]
         prompt = str(row["prompt"]).strip()
-        query = (
-            f"Problem: {prompt}\n"
-            "Write a complete Python function that solves this problem. "
-            "Return only the code in a ```python``` block."
+        signature = extract_function_signature(row["code"])
+        query = f"Problem: {prompt}\n"
+        if signature:
+            query += f"Required function signature:\n```python\n{signature}\n```\n"
+        query += (
+            "Write a complete Python function that solves this problem using "
+            "exactly that signature. Return only the code in a ```python``` block."
         )
         metadata = {
             "task_id": int(row["task_id"]),
             "source_file": row.get("source_file", ""),
             "test_list": list(row.get("test_list", []) or []),
             "test_imports": list(row.get("test_imports", []) or []),
+            "required_signature": signature,
             "n_shot": n_ex,
             "exemplar_task_ids": exemplar_ids,
             "seed": seed,

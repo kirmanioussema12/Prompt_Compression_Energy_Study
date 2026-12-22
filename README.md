@@ -69,8 +69,8 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [x] **Step 2** — `models/hf_runner.py` with Qwen2.5-0.5B-Instruct, prefill/decode timing
 - [x] **Step 3** - download 4 datasets, build `data/processed/*_pilot30.jsonl`
 - [x] **Step 4** - `evaluation/` metrics + unit tests
-- [ ] **Step 5** — `identity` baseline pipeline on 5 samples/dataset
-- [ ] **Step 6** — `head_tail` and `bm25` compressors
+- [x] **Step 5** - `identity` baseline pipeline on 5 samples/dataset
+- [ ] **Step 6** - `head_tail` and `bm25` compressors
 - [ ] **Step 7** — `llmlingua2` compressor
 - [ ] **Step 8** — `selective_context` compressor
 - [ ] **Step 9** — `llmlingua` and `longllmlingua` with small compressor LM
@@ -136,7 +136,7 @@ Notes:
 Dataset notes / real-Hub fixes recorded in `configs/datasets.yaml`:
 - HotpotQA Hub id is `hotpotqa/hotpot_qa` (`datasets>=5` rejects the bare `hotpot_qa`), config `distractor`, split `validation`; 10 paragraphs formatted as `Title: sentence ...` blocks; question preserved as query.
 - GSM8K `openai/gsm8k` `main` test, with 8 fixed `train` exemplars (shuffled seed 42) as compressible context; gold = number after `####`.
-- MBPP `google-research-datasets/mbpp` `sanitized` test, with 3 fixed `train` exemplars as context; sanitized schema has `test_list` + `test_imports` (no challenge tests); gold = reference function.
+- MBPP `google-research-datasets/mbpp` `sanitized` test, with 3 fixed `train` exemplars as context; sanitized schema has `test_list` + `test_imports` (no challenge tests); gold = reference function. **Update:** sanitized MBPP prompts do not state the required function name, while the hidden assertions call it by name; with bare prompts Qwen2.5-0.5B produced semantically correct functions under guessed names and scored 0/5 Pass@1. The query now exposes only the reference function's signature (extracted with `ast`; e.g. `def maximum(a, b):`) as an API requirement, never the function body — baseline Pass@1 on the first 5 samples became 4/5.
 - GovReport `ccdv/govreport-summarization` config `document` (not `default`), test split, documents filtered to **1,000–3,000 target tokens** (seed-42 shuffle; 30 kept after scanning 498 of 973 rows); query is exactly `Summarize the following report:`.
 
 Pilot set sizes and Qwen2.5 tokenizer counts (recorded in `experiments/results/step3_dataset_stats.json`, samples are in `data/processed/`, both git-ignored; re-build with the fixed seeds):
@@ -159,4 +159,24 @@ All 120 samples have non-empty context/query/gold, unique ids and valid UTF-8; e
 - `summarization.py` — ROUGE-1/2/L F-measure with `rouge_score` (`use_stemmer=True`); scalar score is ROUGE-L.
 - `__init__.py` — `evaluate_prediction(prediction, sample)` dispatcher returning `quality_metric`, `quality_score`, `quality_details`.
 
-Unit tests cover known EM/F1 examples, GSM8K extraction forms, code extraction, MBPP pass/fail/syntax error/timeout/import cases, ROUGE identical/disjoint summaries, and dispatcher routing. **31 unit tests pass**.
+Unit tests cover known EM/F1 examples, GSM8K extraction forms, code extraction, MBPP pass/fail/syntax error/timeout/import cases, ROUGE identical/disjoint summaries, and dispatcher routing. **31 unit tests passed at Step 4.**
+
+## Step 5 — identity baseline pipeline (done)
+
+`src/pcbench/` additions:
+- `config.py` — YAML loader + `seed_everything`.
+- `compressors/base.py` + `compressors/identity.py` — `BaseCompressor.compress(context, query, keep_ratio) -> str` (caller always preserves the query verbatim) and the identity baseline.
+- `runner/conditions.py` — condition grid: identity once + each compressor × 3 keep ratios = **19 conditions**.
+- `runner/pipeline.py` — one trial: snapshots around compression and target prefill/decode, measures actual token counts with the target tokenizer, computes `keep_ratio_actual` from actual context tokens, evaluates quality with `evaluate_prediction`, and records errors per row (`status`, `error`) rather than aborting a batch. CSV-able JSONL row fields: dataset/sample/method/ratio/repeat, original & compressed context/prompt tokens, compression/prefill/decode latency and GPU (and optional CPU) energy, target energy, total end-to-end energy/latency, output tokens, quality metric/score/details, peak VRAM, temperatures, decode mode, backend, status, error, output text.
+- `runner/runner.py` — method blocks (one compressor loaded at a time; target stays loaded), target and compressor warm-ups (unmeasured), repeats, resumable JSONL (skips existing `status=="ok"` keys; `--no-resume` truncates the output file), per-trial progress log.
+- `cli.py` — `python -m pcbench.cli run --config ... --out ...` with `--methods/--datasets/--keep-ratios/--samples-per-dataset/--repeats/--warmups/--dry-run` overrides.
+
+Validation run:
+```powershell
+.\.venv\Scripts\python -m pcbench.cli run --config configs/experiment_pilot.yaml `
+  --experiment-id step5_identity --methods identity --samples-per-dataset 5 --no-resume `
+  --out experiments/runs/step5_identity_5perdataset.jsonl
+```
+Result: **60/60 rows `status=ok`** (5 samples × 4 datasets × 3 repeats), 0 errors, 264.7 s, `gpu_backend=power_sampler`, CPU energy unavailable (`total_energy_cpu_j=null`), all target energies measured. First-repeat baseline quality (mean): HotpotQA F1 0.395, GSM8K accuracy 0.400, MBPP Pass@1 0.800, GovReport ROUGE-L 0.203. Median target GPU energy: 22.0 J (HotpotQA), 223.0 J (GSM8K, 256 output tokens), 16.5 J (MBPP, short code), 166.5 J (GovReport); peak allocated VRAM 1.04–2.18 GB. Raw JSONL/summary are git-ignored under `experiments/runs/`.
+
+Unit tests: **49 passing** (new tests for condition grid, identity compression, trial energy/quality row, error capture, resumable runner, and MBPP signature extraction).
