@@ -47,7 +47,9 @@ pip install -e .
 ```
 
 > PyTorch must be installed from the CUDA wheel index:
-> `pip install torch==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128`
+> `pip install torch==2.9.1+cu128 --index-url https://download.pytorch.org/whl/cu128`
+> (torch 2.11.0+cu128 was tried first; both versions showed the same slow CPU-side dispatch on this machine, which is why decode uses CUDA graphs — see Step 2.)
+> `setuptools` must be pinned `<82` (81.0.0) when needed by the torch wheel.
 
 ## Key formulas
 
@@ -64,7 +66,7 @@ A method counts as beneficial only if total measured energy or latency drops whi
 
 - [x] **Step 0** — folder, venv, dependencies, `torch.cuda.is_available()`, git + GitHub remote
 - [x] **Step 1** — `energy/` module + dummy 2 s GPU workload energy test (NVML)
-- [ ] **Step 2** — `models/hf_runner.py` with Qwen2.5-0.5B-Instruct, prefill/decode timing
+- [x] **Step 2** — `models/hf_runner.py` with Qwen2.5-0.5B-Instruct, prefill/decode timing
 - [ ] **Step 3** — download 4 datasets, build `data/processed/*_pilot30.jsonl`
 - [ ] **Step 4** — `evaluation/` metrics + unit tests
 - [ ] **Step 5** — `identity` baseline pipeline on 5 samples/dataset
@@ -100,3 +102,24 @@ Observed on the RTX 2050 (3 consecutive runs):
 - GPU temperature 57–58 °C → 69 °C
 - the raw JSON report is written to `experiments/results/step1_energy_smoke.json` (git-ignored)
 - 11 unit tests pass (fake backends; no GPU required)
+
+## Step 2 — target-model runner (done)
+
+`src/pcbench/models/`:
+- `base.py` — `TargetModel` interface and `GenerationResult` (text, prompt/output tokens, prefill/decode/e2e latency, prefill/decode/target GPU & CPU energy, peak GPU memory, temperatures, backend, finish reason, `decode_mode`).
+- `gpu_utils.py` — synchronisation, peak-memory and cleanup helpers.
+- `hf_runner.py` — `HuggingFaceCausalLM`: manual prefill (one forward with `logits_to_keep=1`) + manual decode loop, with energy-meter snapshots around each phase when an active `EnergyMeter` is passed. Greedy by default, optional temperature/top-p sampling. Prompt = chat template with context first and the query always last. `count_tokens()` uses the target tokenizer so keep ratios are always measured, never assumed.
+
+**Decode acceleration (important finding):** on this laptop each PyTorch CPU-side op costs ~40–50 µs (measured with tiny tensor ops; numpy takes ~3 µs), so an eager 0.5B decode step (~700 ops) spends ~300–400 ms in CPU dispatch while the GPU kernels need only ~10 ms → ~2.6 tok/s. The runner therefore keeps a persistent HuggingFace `StaticCache` and captures the decode step in a CUDA graph (`decode_mode = "cuda_graph_static_cache"`): one graph replay per token, ~40–68 tok/s, and **token-for-token identical to eager dynamic-cache decoding** (verified on 3 prompts of different lengths). Prefill stays eager. `use_cuda_graph=False` forces the eager dynamic-cache path; prompts longer than `max_cache_len` (4096) fall back to it automatically. Graph set-up happens once in the constructor, outside measured phases.
+
+Validation: `.\.venv\Scripts\python scripts\smoke_test_model.py --max-new-tokens 64`
+- Qwen2.5-0.5B-Instruct fp16: 494,032,768 parameters; VRAM after load 1025.8 MB
+- sample 165-token Eiffel Tower prompt, greedy, 24 output tokens (EOS), answer: *"The Eiffel Tower is located in Paris, France, and it was completed in 1889."*
+- prefill 0.478 s (5.25 J), decode 0.568 s (6.61 J, 40.5 tok/s), e2e 1.047 s, target GPU energy 11.86 J
+- peak allocated GPU memory 1033.3 MB (well below the 3500 MB WDDM-spill warning line)
+- report: `experiments/results/step2_model_smoke.json` (git-ignored)
+- unit tests: 19 passed total (8 new fake-model tests for the manual prefill/decode loop, EOS/length stopping, chat-template fallback, result serialisation)
+
+Notes:
+- NVML / `nvidia-smi` on this laptop unit intermittently reports 748 W as instantaneous GPU power (`nvidia-smi` itself shows "748W / 45W"); `NvmlBackend` rejects readings above 1.5 × the enforced limit.
+- Because GPU power is sampled at 50 Hz and may be driver-smoothed, the prefill/decode split of energy on very short phases is approximate; total target energy (prefill + decode) is the robust quantity. Runs use greedy decoding, batch size 1, and repeated measurements summarised with median + IQR.

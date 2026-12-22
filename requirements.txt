@@ -1,6 +1,6 @@
 # Install PyTorch first from the CUDA wheel index (driver 610.78 -> cu128):
-#   pip install torch==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128
-# torch==2.11.0+cu128
+#   pip install torch==2.9.1+cu128 --index-url https://download.pytorch.org/whl/cu128
+# torch==2.9.1+cu128   (2.11.0+cu128 was also tried; same CUDA/CPU behaviour)
 
 # Core ML
 transformers
