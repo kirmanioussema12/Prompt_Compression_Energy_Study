@@ -1,0 +1,23 @@
+# Target LLM and compressor model configuration
+# NOTE: 4 GB VRAM (RTX 2050) — model sizes below are chosen to fit in fp16.
+target:
+  name: Qwen/Qwen2.5-0.5B-Instruct
+  dtype: float16
+  device: cuda
+  trust_remote_code: false
+
+compressors:
+  selective_context:
+    model_name: gpt2            # small causal LM for self-information scoring
+    device: cuda
+  llmlingua:
+    # Paper uses a 7B compressor; does not fit in 4 GB -> documented deviation.
+    model_name: Qwen/Qwen2.5-0.5B-Instruct
+    device: cuda
+  longllmlingua:
+    model_name: Qwen/Qwen2.5-0.5B-Instruct
+    device: cuda
+  llmlingua2:
+    model_name: microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank
+    device: cuda
+    use_llmlingua2: true

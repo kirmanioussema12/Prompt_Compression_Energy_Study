@@ -1,0 +1,30 @@
+# Compression methods under evaluation
+methods:
+  identity:
+    enabled: true
+    type: baseline
+    device: cpu
+  head_tail:
+    enabled: true
+    type: rule_based
+    device: cpu
+  bm25:
+    enabled: true
+    type: retrieval_heuristic
+    device: cpu
+  selective_context:
+    enabled: true
+    type: token_importance
+    device: cuda
+  llmlingua:
+    enabled: true
+    type: small_lm
+    device: cuda
+  longllmlingua:
+    enabled: true
+    type: question_aware
+    device: cuda
+  llmlingua2:
+    enabled: true
+    type: token_classifier
+    device: cuda

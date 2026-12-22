@@ -1,0 +1,36 @@
+# Dataset configuration (canonical plan)
+datasets:
+  hotpotqa:
+    hf_name: hotpot_qa
+    config: distractor
+    split: validation
+    task: question_answering
+    metric: [exact_match, f1]
+    context_field: paragraphs   # 10 paragraphs as context
+    query_field: question
+    seed: 42
+  gsm8k:
+    hf_name: openai/gsm8k
+    config: main
+    split: test
+    task: mathematical_reasoning
+    metric: [accuracy]
+    n_shot: 8                    # exemplars from train become compressible context
+    seed: 42
+  mbpp:
+    hf_name: google-research-datasets/mbpp
+    config: sanitized
+    split: test
+    task: code_generation
+    metric: [pass@1]
+    n_shot: 3
+    seed: 42
+  govreport:
+    hf_name: ccdv/govreport-summarization
+    config: default
+    split: test
+    task: summarization
+    metric: [rouge1, rouge2, rougeL]
+    min_tokens: 1000
+    max_tokens: 3000
+    seed: 42

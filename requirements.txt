@@ -1,0 +1,34 @@
+# Install PyTorch first from the CUDA wheel index (driver 610.78 -> cu128):
+#   pip install torch==2.11.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+# torch==2.11.0+cu128
+
+# Core ML
+transformers
+accelerate
+datasets
+huggingface_hub
+sentencepiece
+protobuf
+
+# Compression methods
+llmlingua
+rank-bm25
+nltk
+
+# Energy measurement
+nvidia-ml-py
+psutil
+
+# Data / analysis / plotting
+pandas
+numpy
+scipy
+pyyaml
+tqdm
+rich
+matplotlib
+seaborn
+rouge-score
+
+# Testing
+pytest

@@ -1,0 +1,21 @@
+# Pilot experiment configuration
+name: pilot
+seed: 42
+samples_per_dataset: 30
+datasets: [hotpotqa, gsm8k, mbpp, govreport]
+methods: [identity, head_tail, bm25, selective_context, llmlingua, longllmlingua, llmlingua2]
+keep_ratios: [0.75, 0.50, 0.25]   # target fraction of context tokens kept
+repeats: 3
+warmups: 2
+decoding:
+  do_sample: false
+  max_new_tokens:
+    hotpotqa: 256
+    gsm8k: 256
+    mbpp: 512
+    govreport: 512
+batch_size: 1
+energy:
+  gpu_backend: auto          # nvml_counter preferred, else nvml_power_sampler
+  power_sample_hz: 50
+  measure_cpu: auto          # RAPL (Linux/WSL) or LibreHardwareMonitor (Windows) if available
