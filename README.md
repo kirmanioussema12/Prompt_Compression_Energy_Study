@@ -63,7 +63,7 @@ A method counts as beneficial only if total measured energy or latency drops whi
 ## Roadmap
 
 - [x] **Step 0** — folder, venv, dependencies, `torch.cuda.is_available()`, git + GitHub remote
-- [ ] **Step 1** — `energy/` module + dummy 2 s GPU workload energy test (NVML)
+- [x] **Step 1** — `energy/` module + dummy 2 s GPU workload energy test (NVML)
 - [ ] **Step 2** — `models/hf_runner.py` with Qwen2.5-0.5B-Instruct, prefill/decode timing
 - [ ] **Step 3** — download 4 datasets, build `data/processed/*_pilot30.jsonl`
 - [ ] **Step 4** — `evaluation/` metrics + unit tests
@@ -76,3 +76,27 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [ ] **Step 11** — analyze pilot (aggregation, quality retention, energy savings, plots)
 - [ ] **Step 12** — scale to main run (100–200 examples), resumable execution
 - [ ] **Step 13** — thesis tables/figures (+ optional second target model robustness check)
+
+## Step 1 — energy meter validation (done)
+
+`src/pcbench/energy/`:
+- `base.py` — `EnergySnapshot`, `PhaseEnergy` (energy of a phase = difference of two cumulative snapshots; `None` when not measured, never fabricated).
+- `nvml.py` — `NvmlBackend` with two GPU backends:
+  - **`power_sampler` (project default)** — background thread samples `nvmlDeviceGetPowerUsage` at ~50 Hz *during* the measured phase and integrates with the trapezoidal rule. Implausible readings (`None`, negative, or `> 1.5 × enforced power limit`) are rejected, which also filters a startup glitch observed on this GPU (748 W reported for the first ~0.2 s after initialisation on a 45 W limited GPU).
+  - **`counter`** — cumulative `nvmlDeviceGetTotalEnergyConsumption` (mJ) difference. **Deviation from the original design:** on this RTX 2050 laptop the counter proved unreliable (the same 5 s 2048×2048 fp16 matmul workload returned 102–194 J across runs; one 3 s run returned 1640 J ≈ 545 W, far above the 45 W enforced limit), while 50 Hz sampled power was consistent and plausible. The sampler is therefore the default; the counter remains available via `backend="counter"`.
+- `cpu.py` — `CpuEnergyBackend`: Intel RAPL sysfs / `pyRAPL` on Linux; on Windows no backend is available yet, so `cpu_energy_measured = false` and CPU energy is left as `None` (CPU time/utilisation can still be logged).
+- `meter.py` — `EnergyMeter` (`start()`, `snapshot()`, `stop()`; usable as context manager; phase energy = `snap_end.delta(snap_start)`). Snapshot timestamps are taken around the cumulative energy read; auxiliary power/temperature/clock reads happen afterwards so they cannot distort phase durations.
+
+Validation command (dummy 3 s fp16 2048×2048 matmul loop; idle 2 s):
+```powershell
+.\.venv\Scripts\python scripts\smoke_test.py --seconds 3 --idle-seconds 2
+.\.venv\Scripts\python -m pytest -q
+```
+
+Observed on the RTX 2050 (3 consecutive runs):
+- GPU backend `power_sampler`, enforced power limit 45 W, `cpu_energy_measured = false`
+- idle GPU power ≈ 2.75–2.89 W
+- 3 s workload: measured 69.0–78.0 J, mean sampled power 22.9–26.1 W, ratio measured/(power×time) 0.994–1.005 (≤ 0.6 % error)
+- GPU temperature 57–58 °C → 69 °C
+- the raw JSON report is written to `experiments/results/step1_energy_smoke.json` (git-ignored)
+- 11 unit tests pass (fake backends; no GPU required)

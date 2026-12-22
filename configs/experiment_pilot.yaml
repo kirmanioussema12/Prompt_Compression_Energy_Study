@@ -16,6 +16,6 @@ decoding:
     govreport: 512
 batch_size: 1
 energy:
-  gpu_backend: auto          # nvml_counter preferred, else nvml_power_sampler
+  gpu_backend: power_sampler   # Step 1: NVML counter unreliable on RTX 2050; 50 Hz power sampling used
   power_sample_hz: 50
   measure_cpu: auto          # RAPL (Linux/WSL) or LibreHardwareMonitor (Windows) if available

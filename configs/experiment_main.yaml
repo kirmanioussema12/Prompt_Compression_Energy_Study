@@ -16,6 +16,6 @@ decoding:
     govreport: 512
 batch_size: 1
 energy:
-  gpu_backend: auto
+  gpu_backend: power_sampler
   power_sample_hz: 50
   measure_cpu: auto
