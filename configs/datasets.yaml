@@ -1,7 +1,8 @@
 # Dataset configuration (canonical plan)
 datasets:
   hotpotqa:
-    hf_name: hotpot_qa
+    # datasets>=5 needs the namespaced Hub id (bare "hotpot_qa" is rejected as an HF URI)
+    hf_name: hotpotqa/hotpot_qa
     config: distractor
     split: validation
     task: question_answering
@@ -16,6 +17,7 @@ datasets:
     task: mathematical_reasoning
     metric: [accuracy]
     n_shot: 8                    # exemplars from train become compressible context
+    exemplar_split: train
     seed: 42
   mbpp:
     hf_name: google-research-datasets/mbpp
@@ -24,10 +26,11 @@ datasets:
     task: code_generation
     metric: [pass@1]
     n_shot: 3
+    exemplar_split: train
     seed: 42
   govreport:
     hf_name: ccdv/govreport-summarization
-    config: default
+    config: document           # the dataset's only builder config
     split: test
     task: summarization
     metric: [rouge1, rouge2, rougeL]

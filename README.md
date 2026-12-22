@@ -123,3 +123,29 @@ Validation: `.\.venv\Scripts\python scripts\smoke_test_model.py --max-new-tokens
 Notes:
 - NVML / `nvidia-smi` on this laptop unit intermittently reports 748 W as instantaneous GPU power (`nvidia-smi` itself shows "748W / 45W"); `NvmlBackend` rejects readings above 1.5 × the enforced limit.
 - Because GPU power is sampled at 50 Hz and may be driver-smoothed, the prefill/decode split of energy on very short phases is approximate; total target energy (prefill + decode) is the robust quantity. Runs use greedy decoding, batch size 1, and repeated measurements summarised with median + IQR.
+
+## Step 3 — datasets and canonical pilot sets (done)
+
+`src/pcbench/datasets/` (`base.py` `PromptSample` + `save/load_samples_jsonl`, `hotpotqa.py`, `gsm8k.py`, `mbpp.py`, `govreport.py`) and scripts:
+
+```powershell
+.\.venv\Scripts\python scripts\download_datasets.py      # -> data/raw/*.parquet (git-ignored, ~60 MB)
+.\.venv\Scripts\python scripts\build_pilot_sets.py --samples 30 --seed 42   # -> data/processed/*_pilot30.jsonl
+```
+
+Dataset notes / real-Hub fixes recorded in `configs/datasets.yaml`:
+- HotpotQA Hub id is `hotpotqa/hotpot_qa` (`datasets>=5` rejects the bare `hotpot_qa`), config `distractor`, split `validation`; 10 paragraphs formatted as `Title: sentence ...` blocks; question preserved as query.
+- GSM8K `openai/gsm8k` `main` test, with 8 fixed `train` exemplars (shuffled seed 42) as compressible context; gold = number after `####`.
+- MBPP `google-research-datasets/mbpp` `sanitized` test, with 3 fixed `train` exemplars as context; sanitized schema has `test_list` + `test_imports` (no challenge tests); gold = reference function.
+- GovReport `ccdv/govreport-summarization` config `document` (not `default`), test split, documents filtered to **1,000–3,000 target tokens** (seed-42 shuffle; 30 kept after scanning 498 of 973 rows); query is exactly `Summarize the following report:`.
+
+Pilot set sizes and Qwen2.5 tokenizer counts (recorded in `experiments/results/step3_dataset_stats.json`, samples are in `data/processed/`, both git-ignored; re-build with the fixed seeds):
+
+| dataset | n | context tokens (median, range) | query tokens (median) | full prompt tokens (median, range) |
+|---|---|---|---|---|
+| hotpotqa | 30 | 1292.5 (975–2479) | 26.5 | 1347.5 (1038–2558) |
+| gsm8k | 30 | 1661 (fixed 8-shot) | 64 | 1755 (1721–1819) |
+| mbpp | 30 | 183 (fixed 3-shot) | 40 | 253 (246–273) |
+| govreport | 30 | 2602.5 (1244–2968) | 7 | 2638.5 (1280–3004) |
+
+All 120 samples have non-empty context/query/gold, unique ids and valid UTF-8; every prompt fits the 4096-token static cache with `max_new_tokens=512`. Total unit tests: 24 passing (5 new dataset-builder tests).
