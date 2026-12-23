@@ -31,6 +31,7 @@ class LongLLMLinguaCompressor(LLMLinguaCompressor):
             question=query,
             rate=float(keep_ratio),
             target_token=target_token,
+            iterative_size=self._iterative_size_for(context_tokens),
             concate_question=False,
             add_instruction=False,
             # LongLLMLingua recommended question-aware settings

@@ -81,3 +81,26 @@ def test_llmlingua2_arguments_and_bypass():
     assert kwargs["use_context_level_filter"] is False
     assert kwargs["use_token_level_filter"] is True
     assert comp.compress(ctx, "query", 1.0) == ctx
+
+
+def test_llmlingua_iterative_size_adapts_for_short_contexts():
+    pc = FakePC()
+    comp = LLMLinguaCompressor(tokenizer=WordTokenizer(), prompt_compressor=pc)
+    short_ctx = " ".join(f"w{i}" for i in range(100))
+    comp.compress(short_ctx, "q", 0.5)
+    assert pc.calls[0][1]["iterative_size"] == 50
+    long_ctx = " ".join(f"w{i}" for i in range(500))
+    comp.compress(long_ctx, "q", 0.5)
+    assert pc.calls[1][1]["iterative_size"] == 200
+    # Explicit configuration overrides the heuristic.
+    comp.iterative_size = 64
+    comp.compress(long_ctx, "q", 0.5)
+    assert pc.calls[2][1]["iterative_size"] == 64
+
+
+def test_longllmlingua_passes_iterative_size():
+    pc = FakePC("long compressed")
+    comp = LongLLMLinguaCompressor(tokenizer=WordTokenizer(), prompt_compressor=pc)
+    ctx = " ".join(f"w{i}" for i in range(100))
+    comp.compress(ctx, "q", 0.5)
+    assert pc.calls[0][1]["iterative_size"] == 50

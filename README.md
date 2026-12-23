@@ -73,7 +73,7 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [x] **Step 6** - `head_tail` and `bm25` compressors
 - [x] **Step 7** — `llmlingua2` compressor
 - [x] **Step 8** — `selective_context` compressor
-- [ ] **Step 9** — `llmlingua` and `longllmlingua` with small compressor LM
+- [x] **Step 9** — `llmlingua` and `longllmlingua` with small compressor LM
 - [ ] **Step 10** — run pilot (30 × 4 datasets × 19 conditions × 3 repeats)
 - [ ] **Step 11** — analyze pilot (aggregation, quality retention, energy savings, plots)
 - [ ] **Step 12** — scale to main run (100–200 examples), resumable execution
@@ -263,3 +263,46 @@ End-to-end GPU mini-run (target + GPT-2 resident, 1 sample/dataset, ratio 0.5):
 - **4/4 rows `status=ok`**, 0 errors, 30.5 s (trial loop 23.9 s).
 - Peak allocated VRAM 1.28–1.58 GB (target + GPT-2 + scoring activations), below the 3.5 GB limit.
 - Trial examples: HotpotQA 1283→642 (0.500), compression 0.619 s/1.54 J, total 4.78 J; GSM8K 1661→830 (0.500), 0.574 s/4.62 J, total 168.31 J; MBPP 183→92 (0.503), 0.947 s/15.15 J, total 24.84 J; GovReport 2933→1466 (0.500), 1.235 s/14.27 J, total 236.56 J. Compression energy on short MBPP is noisy because the 0.95 s scoring phase sits mostly at idle/boost transitions on the 45 W laptop GPU.
+
+## Step 9 — `llmlingua` and `longllmlingua` with a 0.5B compressor (done)
+
+**Deviation from papers:** the compressor LM is `Qwen/Qwen2.5-0.5B-Instruct` fp16 (same family as the target, loaded in addition to it) instead of a 7B compressor, because a 7B model does not fit in 4 GB VRAM. Total peak allocated VRAM with target + compressor stays below 2.3 GB. LongLLMLingua is question-aware (context passed as sentence chunks, question conditioned `after`, `condition_compare=True`, `context_budget="+100"`, `reorder_context="sort"`), but the query is still re-appended verbatim by the runner.
+
+**Transformers 5 compatibility fix (`src/pcbench/compressors/_llmlingua_compat.py`):** `llmlingua` 0.2.2 assumes the pre-4.x legacy KV-cache format (`past_key_values[0][0]`, `for k, v in past_key_values`). Under transformers 5.20 the model returns a `DynamicCache` whose iterator yields `(k, v, sliding_window)` triples, so stock LLMLingua failed once iterative compression ran (`ValueError: too many values to unpack`). The fix is a small `CompatPromptCompressor` subclass:
+- `PairIterDynamicCache(DynamicCache)` yields `(keys, values)` per layer when iterated, so LLMLingua's cache slicing works, while remaining a native cache for the model forward.
+- `CompatPromptCompressor.get_ppl` overrides the cache handling: it coerces legacy lists or caches into `PairIterDynamicCache`, gets `past_length` via `get_seq_length()`, and calls the model with only the new token slice and full mask (`attention_mask[:, :end]`).
+No files in site-packages were edited; the shim is local to the project and only loaded when LLMLingua/LongLLMLingua is instantiated.
+
+**Short-prompt fix:** LLMLingua's iterative loop does nothing when the context is shorter than `iterative_size` (default 200); the MBPP context (~183 tokens) was returned nearly unchanged (actual ratio 0.995). The wrapper now uses the paper default 200 for normal prompts and `max(16, context_tokens // 2)` when the context is shorter than 200 (or an explicit `iterative_size` from `configs/models.yaml`), so compression actually runs on MBPP.
+
+Validation on the RTX 2050:
+```powershell
+# short probe: one sample at ratio 0.5 for MBPP + GovReport
+.\.venv\Scripts\python scripts\check_compressor_ratios.py --methods llmlingua --samples 1 `
+  --ratios 0.5 --datasets mbpp,govreport
+.\.venv\Scripts\python scripts\check_compressor_ratios.py --methods longllmlingua --samples 1 `
+  --ratios 0.5 --datasets mbpp,hotpotqa
+
+# end-to-end mini-run: target + compressor loaded together, 1 sample/dataset, ratio 0.5
+.\.venv\Scripts\python -m pcbench.cli run --config configs/experiment_pilot.yaml `
+  --experiment-id step9_llmlingua --methods llmlingua,longllmlingua --keep-ratios 0.5 `
+  --samples-per-dataset 1 --repeats 1 --warmups 1 --no-resume `
+  --out experiments/runs/step9_llmlingua_longllmlingua_1perdataset_r50.jsonl
+```
+- **8/8 rows `status=ok`**, 0 errors, 343.7 s total (llmlingua method block 78.3 s, longllmlingua 232.9 s); peak allocated VRAM 1.98–2.26 GB.
+- Actual target-tokenizer ratios at requested 0.5: `llmlingua` 0.426–0.448 (slightly more compression than requested); `longllmlingua` 0.475–0.552 except MBPP 0.344 (question-aware filters compress short code context more aggressively). The pipeline records actual ratios rather than assuming requested ones.
+- Compression cost is large and dominates total energy for these methods (single repeat, target included):
+
+| method | dataset | context tokens | actual ratio | compression time (s) | compression GPU energy (J) | total GPU energy (J) | e2e (s) |
+|---|---|---|---:|---:|---:|---:|---:|
+| llmlingua | hotpotqa | 1283 | 0.426 | 5.55 | 41.67 | 43.54 | 6.07 |
+| llmlingua | gsm8k | 1661 | 0.441 | 10.73 | 61.29 | 225.85 | 18.42 |
+| llmlingua | mbpp | 183 | 0.448 | 1.35 | 26.73 | 36.15 | 2.36 |
+| llmlingua | govreport | 2933 | 0.434 | 32.95 | 263.48 | 377.32 | 38.87 |
+| longllmlingua | hotpotqa | 1283 | 0.552 | 34.18 | 111.26 | 113.36 | 34.85 |
+| longllmlingua | gsm8k | 1661 | 0.515 | 62.23 | 201.57 | 375.97 | 69.28 |
+| longllmlingua | mbpp | 183 | 0.344 | 17.06 | 78.91 | 83.19 | 18.27 |
+| longllmlingua | govreport | 2933 | 0.475 | 82.66 | 526.04 | 684.82 | 91.93 |
+
+- Practical implication: LongLLMLingua costs ~17–83 s per compression on this laptop, so a full 30-sample × 3-ratio × 3-repeat pilot would take many hours just for this condition; the plotting/analysis pipeline and resumable runner support any subset and the full grid can be resumed later.
+- Unit tests: **52 passing** (new tests for adaptive `iterative_size` on short contexts and LongLLMLingua forwarding it).

@@ -31,17 +31,19 @@ class LLMLinguaCompressor(BaseCompressor):
             "model_name", "Qwen/Qwen2.5-0.5B-Instruct"
         )
         self.device = cfg.get("device", "cuda")
+        self.iterative_size = cfg.get("iterative_size")
         if prompt_compressor is not None:
             self._pc = prompt_compressor
             self.model_name = "injected-prompt-compressor"
             return
 
-        from llmlingua import PromptCompressor
+        from ._llmlingua_compat import get_prompt_compressor_class
 
+        prompt_compressor_cls = get_prompt_compressor_class()
         model_config = dict(cfg.get("model_config", {}) or {})
         if "torch_dtype" not in model_config and "cuda" in str(self.device):
             model_config["torch_dtype"] = "float16"
-        self._pc = PromptCompressor(
+        self._pc = prompt_compressor_cls(
             model_name=self.model_name,
             device_map=self.device,
             model_config=model_config,
@@ -55,6 +57,21 @@ class LLMLinguaCompressor(BaseCompressor):
         except Exception:
             return self._tok.count(context)
 
+    def _iterative_size_for(self, context_tokens: int) -> int:
+        """Use the paper default (200) for normal prompts; shrink for short ones.
+
+        LLMLingua's iterative loop does nothing when the prompt is shorter than
+        ``iterative_size`` (e.g. the 183-token MBPP context).  Using half the
+        context length (at least 16 tokens) guarantees at least two chunks and
+        lets compression actually run on short prompts.
+        """
+        if self.iterative_size:
+            return max(1, int(self.iterative_size))
+        default = 200
+        if context_tokens < default:
+            return max(16, context_tokens // 2)
+        return default
+
     def _call_compressor(self, context, query: str, keep_ratio: float):
         context_tokens = self._context_budget_tokens(context if isinstance(context, str) else "\n".join(context))
         target_token = max(1, int(round(context_tokens * keep_ratio)))
@@ -64,6 +81,7 @@ class LLMLinguaCompressor(BaseCompressor):
             question=query if self.long_mode else "",
             rate=float(keep_ratio),
             target_token=target_token,
+            iterative_size=self._iterative_size_for(context_tokens),
             concate_question=False,
             add_instruction=False,
             rank_method="longllmlingua" if self.long_mode else "llmlingua",
