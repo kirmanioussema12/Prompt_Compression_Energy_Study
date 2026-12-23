@@ -29,9 +29,10 @@ Prompt_Compression_Energy_Study/
 │   ├── evaluation/          # EM/F1, GSM8K accuracy, MBPP pass@1, ROUGE
 │   ├── runner/              # pipeline, resumable runner, condition grid
 │   └── analysis/            # aggregation, statistics, plots
-├── scripts/                 # download_datasets, build_pilot_sets, smoke_test
+├── scripts/                 # download_datasets, build_pilot_sets, smoke_test, analyze_results
 ├── experiments/runs         # raw JSONL results
 ├── experiments/results      # summary CSV, figures, tables
+├── docs/figures             # committed overview + per-method matplotlib figures
 ├── notebooks/               # inspection / analysis notebooks
 └── tests/
 ```
@@ -74,8 +75,8 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [x] **Step 7** — `llmlingua2` compressor
 - [x] **Step 8** — `selective_context` compressor
 - [x] **Step 9** — `llmlingua` and `longllmlingua` with small compressor LM
-- [ ] **Step 10** — run pilot (30 × 4 datasets × 19 conditions × 3 repeats)
-- [ ] **Step 11** — analyze pilot (aggregation, quality retention, energy savings, plots)
+- [x] **Step 10** — reduced pilot run (2 samples/dataset × 4 datasets × 19 conditions × 1 repeat = 152 trials); full 30-sample × 3-repeat grid is documented and resumable (pending)
+- [ ] **Step 11** — analyze reduced pilot (aggregation, quality retention, energy savings, matplotlib plots) + hyperparameter table
 - [ ] **Step 12** — scale to main run (100–200 examples), resumable execution
 - [ ] **Step 13** — thesis tables/figures (+ optional second target model robustness check)
 
@@ -306,3 +307,106 @@ Validation on the RTX 2050:
 
 - Practical implication: LongLLMLingua costs ~17–83 s per compression on this laptop, so a full 30-sample × 3-ratio × 3-repeat pilot would take many hours just for this condition; the plotting/analysis pipeline and resumable runner support any subset and the full grid can be resumed later.
 - Unit tests: **52 passing** (new tests for adaptive `iterative_size` on short contexts and LongLLMLingua forwarding it).
+
+## Step 10 — reduced pilot run on RTX 2050 (done; full 30-sample grid resumable)
+
+The full configured pilot grid is 30 samples/dataset × 4 datasets × 19 conditions × 3 repeats = **6,840 trials**. On this laptop the model-based compressors make that impractical in one sitting (LongLLMLingua alone is ~17–83 s per compression, i.e. >15 h for its 1,080 trials). A **reduced pilot covering the complete hyperparameter grid** was run instead: 2 samples/dataset × 4 datasets × 19 conditions × 1 repeat = **152 trials** (all 7 methods including identity, all 3 keep ratios `0.75, 0.50, 0.25`, 1 warmup per compressor/target). The model order was chosen so the expensive `longllmlingua` block runs last and partial results are usable on interruption.
+
+```powershell
+.\.venv\Scripts\python -m pcbench.cli run --config configs/experiment_pilot.yaml `
+  --experiment-id step10_pilot_reduced `
+  --methods identity,head_tail,bm25,selective_context,llmlingua2,llmlingua,longllmlingua `
+  --samples-per-dataset 2 --repeats 1 --warmups 1 --no-resume `
+  --out experiments/runs/step10_pilot_reduced_2perdataset.jsonl
+```
+
+Result (runner summary `experiments/runs/step10_pilot_reduced_2perdataset.jsonl.summary.json`):
+- **152/152 rows `status=ok`, 0 errors**, elapsed **1656.01 s (27.6 min)**
+- `gpu_backend=power_sampler`, enforced power limit 45 W, 50 Hz trapezoidal sampling; `cpu_energy_measured=false` (Windows)
+- all 152 trials used `decode_mode=cuda_graph_static_cache`; peak allocated VRAM **2542.5 MB** (below the 3.5 GB spill warning line)
+- raw JSONL is git-ignored under `experiments/runs/` (can be resumed; rerun the same command with `--config configs/experiment_pilot.yaml` default 30 samples/3 repeats without `--no-resume` and the same experiment id to fill missing samples/repeats—existing `status=ok` keys are skipped).
+
+### Reduced-pilot overall medians (n = 8 samples per condition: 2 samples × 4 datasets)
+
+Percent columns are medians of per-sample baseline-relative values; negative energy saving or latency improvement means **worse than the uncompressed baseline**. Raw quality scores and energies have different scales across datasets, so use the per-dataset CSVs/plots for absolute values. With only 2 samples/dataset this is a pipeline/methodology demonstration, not a stable quality estimate.
+
+| method | keep ratio | n | quality retention % | total-energy saving % | target-energy saving % | e2e latency improvement % | compression latency s | compression GPU energy J | compression share % | actual keep ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| identity | n/a | 8 | 100.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.00 |
+| head_tail | 0.75 | 8 | 100.00 | -9.91 | -8.67 | -39.35 | 0.08 | 1.54 | 1.51 | 0.75 |
+| head_tail | 0.50 | 8 | 100.00 | -6.79 | -6.45 | -26.83 | 0.04 | 0.50 | 1.08 | 0.50 |
+| head_tail | 0.25 | 8 | 100.00 | -9.58 | -8.26 | -51.60 | 0.07 | 1.43 | 1.32 | 0.25 |
+| bm25 | 0.75 | 8 | 100.00 | -38.33 | -32.06 | -161.57 | 0.26 | 4.69 | 4.11 | 0.75 |
+| bm25 | 0.50 | 8 | 100.00 | -24.85 | -20.42 | -117.19 | 0.32 | 2.69 | 4.03 | 0.50 |
+| bm25 | 0.25 | 8 | 100.00 | -13.32 | -7.06 | -47.55 | 0.30 | 5.17 | 6.94 | 0.25 |
+| selective_context | 0.75 | 8 | 88.88 | -32.00 | -18.33 | -57.21 | 1.10 | 19.02 | 10.13 | 0.75 |
+| selective_context | 0.50 | 8 | 100.00 | -1.91 | 5.76 | 1.18 | 0.59 | 12.28 | 8.08 | 0.50 |
+| selective_context | 0.25 | 8 | 88.09 | 13.02 | 17.11 | 24.66 | 0.25 | 6.33 | 7.77 | 0.25 |
+| llmlingua2 | 0.75 | 8 | 100.00 | 5.96 | 10.20 | 21.09 | 0.28 | 5.17 | 6.93 | 0.74 |
+| llmlingua2 | 0.50 | 8 | 99.14 | 16.05 | 20.48 | 20.30 | 0.36 | 8.03 | 8.32 | 0.50 |
+| llmlingua2 | 0.25 | 8 | 90.06 | 19.65 | 25.02 | 2.59 | 0.35 | 7.97 | 9.01 | 0.25 |
+| llmlingua | 0.75 | 8 | 68.20 | -69.98 | 18.61 | -40.23 | 2.66 | 57.12 | 44.06 | 0.68 |
+| llmlingua | 0.50 | 8 | 66.89 | -20.16 | 32.82 | -53.87 | 2.55 | 54.96 | 40.02 | 0.44 |
+| llmlingua | 0.25 | 8 | 71.42 | -17.10 | 31.73 | -41.07 | 3.36 | 64.21 | 52.80 | 0.23 |
+| longllmlingua | 0.75 | 8 | 71.43 | -170.48 | 25.92 | -354.98 | 19.67 | 200.61 | 79.31 | 0.71 |
+| longllmlingua | 0.50 | 8 | 79.78 | -151.32 | 37.76 | -500.30 | 22.82 | 163.00 | 81.81 | 0.49 |
+| longllmlingua | 0.25 | 8 | 93.12 | -133.61 | 7.31 | -558.13 | 29.16 | 135.41 | 66.12 | 0.26 |
+
+What this small pilot already shows:
+- **`llmlingua2`** is the only method with positive median end-to-end GPU energy saving at every ratio (+6% / +16% / +20%) while keeping ~90–100% median quality retention; its BERT classifier overhead is modest (5–8 J compression energy, 7–9% of trial energy; 0.28–0.36 s latency).
+- **`selective_context`** is near break-even at 0.50 (quality retention 100%, total energy -1.9%, latency +1.2%) and positive at 0.25 (+13% total energy, +24.7% latency, 88% retention), but overhead dominates at 0.75 (-32%).
+- **`llmlingua` / `longllmlingua`** do reduce target-model energy substantially (target saving +19% to +38% median), exactly the paper's premise, but compressor cost is far larger on this 0.5B/45 W laptop: compression is 40–82% of total GPU energy and 2.6–29 s median latency, producing negative end-to-end savings (-17% to -170%) and much worse latency. LongLLMLingua's question-aware scoring is especially costly.
+- **`head_tail` / `bm25`** have very low overhead but show negative median total/target savings here; with only 2 samples/dataset, answer-length variation dominates target decode energy. These numbers need the full 30-sample × 3-repeat pilot before drawing quality/energy conclusions.
+- Full-grid continuation command (resumable, skips existing keys; expects `configs/experiment_pilot.yaml` defaults: 30 samples/dataset, 3 repeats, 2 warmups):
+
+```powershell
+.\.venv\Scripts\python -m pcbench.cli run --config configs/experiment_pilot.yaml `
+  --experiment-id step10_pilot_reduced `
+  --out experiments/runs/step10_pilot_reduced_2perdataset.jsonl
+```
+
+## Plots and hyperparameters (matplotlib)
+
+The analysis/plotting layer is `src/pcbench/analysis/` + `scripts/analyze_results.py`:
+
+```powershell
+.\.venv\Scripts\python scripts\analyze_results.py `
+  --runs experiments/runs/step10_pilot_reduced_2perdataset.jsonl `
+  --out-dir experiments/results/pilot_reduced `
+  --public-figures-dir docs/figures `
+  --experiment-id step10_pilot_reduced --warmups 1
+```
+
+It writes:
+- `summary_by_dataset.csv`, `summary_overall.csv`, `sample_level.csv` — medians, means, IQRs, and per-sample baseline-relative metrics;
+- `hyperparameters.csv` / `hyperparameters.md` / `hyperparameters_table.png` — the exact benchmark and method hyperparameters;
+- `figures/overview_<metric>.png` — **one figure per metric**, one panel per dataset, lines for **every method** against the keep-ratio hyperparameter (dashed reference = identity baseline);
+- `figures/by_method/<metric>/<method>.png` — **one figure per metric and per method**, panels for HotpotQA, GSM8K, MBPP, GovReport plus an ALL-datasets panel, with per-point `n` annotations;
+- copies of all public figures under `docs/figures/` (including `docs/figures/by_method/`).
+
+Metrics plotted (all are defined in `src/pcbench/analysis/plots.py`):
+
+| metric key | meaning |
+|---|---|
+| `quality_retention_pct` | compressed quality ÷ per-sample identity baseline quality × 100 |
+| `quality_score` | raw dataset metric (HotpotQA F1, GSM8K accuracy, MBPP Pass@1, GovReport ROUGE-L) |
+| `energy_saving_pct` | (baseline total GPU energy − compressed total GPU energy) ÷ baseline total GPU energy × 100; positive is better |
+| `target_energy_saving_pct` | target-model-only GPU energy saving (excludes compressor energy) |
+| `latency_improvement_pct` | (baseline e2e latency − compressed e2e latency) ÷ baseline e2e latency × 100 |
+| `compression_latency_s` | measured compressor latency |
+| `compression_energy_gpu_j` | measured compressor GPU energy |
+| `compression_energy_share_pct` | compressor GPU energy ÷ total trial GPU energy × 100 |
+| `total_energy_gpu_j` | compressor + target-model GPU energy |
+| `target_energy_gpu_j` | target-model prefill + decode GPU energy |
+| `e2e_latency_s` | compressor + prefill + decode latency |
+| `keep_ratio_actual` | actual context-token ratio measured with the target tokenizer |
+
+Hyperparameter grid configured in `configs/experiment_pilot.yaml` / `configs/models.yaml` / `configs/methods.yaml`:
+- target `Qwen/Qwen2.5-0.5B-Instruct` fp16, CUDA graph `StaticCache` decode, greedy, max new tokens `hotpotqa=256, gsm8k=256, mbpp=512, govreport=512`;
+- keep-ratio hyperparameter grid `[0.75, 0.50, 0.25]` (fraction of original context tokens requested; query always preserved verbatim);
+- `head_tail`: first/last `ratio/2`; `bm25`: BM25 sentence selection restored to original order;
+- `selective_context`: GPT-2 self-information sentence scoring (fp16, CUDA), 512-token chunks with 512-token prefix;
+- `llmlingua`: Qwen2.5-0.5B compressor, `rank_method=llmlingua`, `concate_question=false`;
+- `longllmlingua`: same compressor, question-aware sentence chunks, `condition_in_question=after_condition`, `reorder_context=sort`, `dynamic_context_compression_ratio=0.3`, `condition_compare=true`, `context_budget=+100`;
+- `llmlingua2`: `microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank`, token-level filter only (`use_context_level_filter=false`), `rate=keep_ratio`;
+- energy: GPU `power_sampler` at 50 Hz trapezoidal integration, implausible samples rejected, 45 W enforced limit; CPU energy unavailable on Windows.
