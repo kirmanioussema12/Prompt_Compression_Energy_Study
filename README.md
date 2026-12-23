@@ -71,7 +71,7 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [x] **Step 4** - `evaluation/` metrics + unit tests
 - [x] **Step 5** - `identity` baseline pipeline on 5 samples/dataset
 - [x] **Step 6** - `head_tail` and `bm25` compressors
-- [ ] **Step 7** — `llmlingua2` compressor
+- [x] **Step 7** — `llmlingua2` compressor
 - [ ] **Step 8** — `selective_context` compressor
 - [ ] **Step 9** — `llmlingua` and `longllmlingua` with small compressor LM
 - [ ] **Step 10** — run pilot (30 × 4 datasets × 19 conditions × 3 repeats)
@@ -215,3 +215,27 @@ Result: **40/40 rows `status=ok`**, 0 errors, 258.6 s; `gpu_backend=power_sample
 | bm25 | govreport | 0.536 | 4.42 | 0.198 |
 
 Note these are single-repeat step-validation numbers; the pilot uses 3 repeats and reports medians/IQR. Raw JSONL is git-ignored under `experiments/runs/`. Unit tests: **50 passing** (new query-preservation test for compression).
+
+## Step 7 — `llmlingua2` compressor (done)
+
+`src/pcbench/compressors/llmlingua2.py` wraps `llmlingua.PromptCompressor(use_llmlingua2=True)` with the configured token-classification model `microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank` (BERT-base, ~0.7 GB VRAM in fp16) and token-level filtering (`rate=keep_ratio`, `use_context_level_filter=False`, `use_token_level_filter=True`). The compressed context is returned separately; the runner always re-appends the original query.
+
+Validation on the RTX 2050 with the target tokenizer:
+```powershell
+.\.venv\Scripts\python scripts\check_compressor_ratios.py --methods llmlingua2 --samples 5 `
+  --ratios 0.75,0.5,0.25 --json-out experiments/runs/step7_llmlingua2_ratio_check.json
+```
+- Loaded in 34.0 s, zero empty outputs across 60 compressions (5 samples × 4 datasets × 3 ratios).
+- Actual ratios at target 0.75/0.50/0.25 (mean, max abs error): HotpotQA 0.739/0.490/0.249 (≤0.038), MBPP 0.743/0.503/0.240 (≤0.010), GovReport 0.747/0.502/0.263 (≤0.052), GSM8K 0.880/0.586/0.284 (≤0.130). The library's word-probability quantile threshold is computed with its own tokenizer and has a systematic offset on the repetitive fixed 8-shot GSM8K context; the benchmark therefore records the target-tokenizer `keep_ratio_actual` rather than assuming the requested ratio.
+- Mean compression latency ≈0.12–0.74 s/sample.
+
+End-to-end GPU mini-run (target + LLMLingua-2 loaded simultaneously, 1 sample/dataset, ratio 0.5):
+```powershell
+.\.venv\Scripts\python -m pcbench.cli run --config configs/experiment_pilot.yaml `
+  --experiment-id step7_llmlingua2 --methods llmlingua2 --keep-ratios 0.5 `
+  --samples-per-dataset 1 --repeats 1 --warmups 1 --no-resume `
+  --out experiments/runs/step7_llmlingua2_1perdataset_r50.jsonl
+```
+- **4/4 rows `status=ok`**, 0 errors, 30.3 s (trial loop 19.6 s after 49.3 s target load and 34 s compressor load).
+- Peak allocated VRAM 1.71–2.00 GB (both models resident), below the 3.5 GB limit.
+- Trial examples: HotpotQA 1283→644 context tokens (0.502), compression 0.449 s/1.20 J, total 11.23 J, 1.59 s e2e; GSM8K 1661→973 (0.586), 0.343 s/6.33 J, total 194.91 J, 7.44 s e2e; MBPP 183→92 (0.503), 0.141 s/3.64 J, total 24.94 J, 1.22 s e2e, Pass@1=1.0; GovReport 2933→1425 (0.486), 0.818 s/13.36 J, total 166.57 J, 6.31 s e2e, ROUGE-L 0.133. Answer quality on these single examples is not a reliable estimate; the pilot aggregates 30 samples × 3 repeats.
