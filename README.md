@@ -76,7 +76,7 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [x] **Step 8** — `selective_context` compressor
 - [x] **Step 9** — `llmlingua` and `longllmlingua` with small compressor LM
 - [x] **Step 10** — reduced pilot run (2 samples/dataset × 4 datasets × 19 conditions × 1 repeat = 152 trials); full 30-sample × 3-repeat grid is documented and resumable (pending)
-- [ ] **Step 11** — analyze reduced pilot (aggregation, quality retention, energy savings, matplotlib plots) + hyperparameter table
+- [x] **Step 11** — analyze reduced pilot (aggregation, quality retention, energy savings, matplotlib plots) + hyperparameter table
 - [ ] **Step 12** — scale to main run (100–200 examples), resumable execution
 - [ ] **Step 13** — thesis tables/figures (+ optional second target model robustness check)
 
@@ -365,6 +365,29 @@ What this small pilot already shows:
   --out experiments/runs/step10_pilot_reduced_2perdataset.jsonl
 ```
 
+## Step 11 — analysis, statistics and matplotlib plotting (done on reduced pilot)
+
+`src/pcbench/analysis/` + `scripts/analyze_results.py`:
+- `aggregate.py` — keeps `status=="ok"` rows; per sample × condition takes the **median across repeats**; joins each sample to its own dataset identity baseline; computes quality retention, quality delta, end-to-end/target energy savings, latency improvement, compression energy share and compression energy over baseline; summarizes per dataset and overall with median, mean, IQR and n. A wide-format bug found on real data (when a metric is all-NaN for one condition, `groupby.apply` produced a ragged stacked table instead of one row per condition) was fixed by building explicit records and emitting consistent NaN keys; a regression test covers it.
+- `plots.py` — matplotlib (`Agg`) figures for **12 metrics**: 12 overview figures (one panel per dataset, one line per method across keep ratios) + 84 per-method figures (`by_method/<metric>/<method>.png`, panels for each dataset plus `ALL`), with n annotations, IQR whiskers, dashed identity baseline and exact target-vs-actual keep-ratio diagonal on the ratio metric.
+- `report.py` — builds the hyperparameter table from configs + raw rows, writes CSV/markdown/PNG, generates all plots, writes `analysis_manifest.json`, and copies the public figure set to `docs/figures/`.
+- `scripts/analyze_results.py` — CLI entry point.
+
+```powershell
+.\.venv\Scripts\python scripts\analyze_results.py `
+  --runs experiments/runs/step10_pilot_reduced_2perdataset.jsonl `
+  --out-dir experiments/results/pilot_reduced `
+  --public-figures-dir docs/figures `
+  --experiment-id step10_pilot_reduced --warmups 1
+```
+
+Outputs (git-ignored run artifacts under `experiments/results/pilot_reduced/`):
+- `sample_level.csv` (152 rows), `summary_by_dataset.csv` (76 condition×dataset rows), `summary_overall.csv` (19 condition rows)
+- `hyperparameters.csv`, `hyperparameters.md`, `hyperparameters_table.png`
+- `figures/overview_*.png` (12 files) and `figures/by_method/<metric>/<method>.png` (84 files) — committed copies under `docs/figures/`
+- `analysis_manifest.json`
+- Unit tests: **57 passing** (5 new analysis tests: repeat medians + derived metrics, wide summary with an all-NaN metric, plot PNG generation, hyperparameter table, and end-to-end report smoke test). The real reduced-pilot analysis ran successfully on 152/152 rows.
+
 ## Plots and hyperparameters (matplotlib)
 
 The analysis/plotting layer is `src/pcbench/analysis/` + `scripts/analyze_results.py`:
@@ -410,3 +433,53 @@ Hyperparameter grid configured in `configs/experiment_pilot.yaml` / `configs/mod
 - `longllmlingua`: same compressor, question-aware sentence chunks, `condition_in_question=after_condition`, `reorder_context=sort`, `dynamic_context_compression_ratio=0.3`, `condition_compare=true`, `context_budget=+100`;
 - `llmlingua2`: `microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank`, token-level filter only (`use_context_level_filter=false`), `rate=keep_ratio`;
 - energy: GPU `power_sampler` at 50 Hz trapezoidal integration, implausible samples rejected, 45 W enforced limit; CPU energy unavailable on Windows.
+
+### Figure gallery (reduced pilot: 2 samples/dataset, 1 repeat, all methods & ratios)
+
+Committed PNGs under `docs/figures/` are generated from the reduced-pilot run; rerun the command above to refresh them. In every chart the black star at ratio 1.0 is the identity baseline, the dashed line is its reference level, points are medians across samples, whiskers are IQR, and `n = 2` samples per dataset per point in this pilot.
+
+**Hyperparameters set**
+
+![Hyperparameter table](docs/figures/hyperparameters_table.png)
+
+Full machine-readable table: [`docs/figures/hyperparameters.md`](docs/figures/hyperparameters.md).
+
+**Quality metrics**
+
+![Quality retention by method](docs/figures/overview_quality_retention_pct.png)
+
+![Raw quality score by method](docs/figures/overview_quality_score.png)
+
+**Energy metrics**
+
+![End-to-end GPU energy saving](docs/figures/overview_energy_saving_pct.png)
+
+![Target-model GPU energy saving](docs/figures/overview_target_energy_saving_pct.png)
+
+![Compression GPU energy](docs/figures/overview_compression_energy_gpu_j.png)
+
+![Compression share of total GPU energy](docs/figures/overview_compression_energy_share_pct.png)
+
+![Total GPU energy](docs/figures/overview_total_energy_gpu_j.png)
+
+![Target-model GPU energy](docs/figures/overview_target_energy_gpu_j.png)
+
+**Latency metrics**
+
+![End-to-end latency improvement](docs/figures/overview_latency_improvement_pct.png)
+
+![Compression latency](docs/figures/overview_compression_latency_s.png)
+
+![End-to-end latency](docs/figures/overview_e2e_latency_s.png)
+
+**Compression-ratio adherence**
+
+![Actual keep ratio](docs/figures/overview_keep_ratio_actual.png)
+
+### Per-method figures (12 metrics × 7 methods)
+
+Every metric also has one dedicated figure per method at `docs/figures/by_method/<metric>/<method>.png` (84 files). Available method columns: `identity`, `head_tail`, `bm25`, `selective_context`, `llmlingua2`, `llmlingua`, `longllmlingua`; metric directories match the 12 keys in the table above. Each figure shows the four dataset panels plus an `ALL`-datasets panel, median ± IQR, per-point `n`, and the identity baseline.
+
+Example — end-to-end GPU energy saving for `llmlingua2`:
+
+![llmlingua2 energy saving per method figure](docs/figures/by_method/energy_saving_pct/llmlingua2.png)
