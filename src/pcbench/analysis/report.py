@@ -111,13 +111,13 @@ def build_hyperparameters(
         "Benchmark grid",
         "samples per dataset (actual)",
         ", ".join(f"{k}={v}" for k, v in sample_counts.items()),
-        "full pilot config target is 30 per dataset; this report reflects rows present",
+        "unique samples present across all rows; see 'sampling by method' for staged counts",
     )
     add(
         "Benchmark grid",
-        "keep_ratio hyperparameter grid",
+        "compression ratio grid",
         _present_ratios(raw, config),
-        "fraction of original context tokens requested; query is always preserved verbatim",
+        "fraction of original context tokens kept (lower = stronger compression); query always preserved verbatim",
     )
     repeats = (
         int(pd.to_numeric(raw["repeat"], errors="coerce").dropna().max()) + 1
@@ -125,6 +125,38 @@ def build_hyperparameters(
         else int(config.get("repeats", 1))
     )
     add("Benchmark grid", "repeats (actual max + 1)", str(repeats), "per sample × dataset × condition")
+    if {"method", "dataset", "sample_id"}.issubset(raw.columns) and len(raw):
+        method_order = [
+            "identity",
+            "head_tail",
+            "bm25",
+            "selective_context",
+            "llmlingua2",
+            "llmlingua",
+            "longllmlingua",
+        ]
+        present = [m for m in method_order if m in set(raw["method"].dropna())]
+        present += sorted(set(raw["method"].dropna()) - set(present))
+        sampling_bits = []
+        for method in present:
+            g = raw[raw["method"] == method]
+            counts = g.groupby("dataset")["sample_id"].nunique()
+            if not len(counts):
+                continue
+            lo, hi = int(counts.min()), int(counts.max())
+            sample_desc = f"{lo}" if lo == hi else f"{lo}-{hi}"
+            if "repeat" in g.columns and pd.to_numeric(g["repeat"], errors="coerce").notna().any():
+                rep = int(pd.to_numeric(g["repeat"], errors="coerce").dropna().max()) + 1
+            else:
+                rep = 1
+            sampling_bits.append(f"{method}: {sample_desc} samples/dataset × {rep} repeat(s)")
+        if sampling_bits:
+            add(
+                "Benchmark grid",
+                "sampling by method (actual)",
+                "; ".join(sampling_bits),
+                "mixed counts indicate a staged run with expensive methods kept at a reduced sample count",
+            )
     add(
         "Benchmark grid",
         "warmups",
@@ -154,14 +186,14 @@ def build_hyperparameters(
     add(
         "Method: identity",
         "hyperparameters",
-        "none — uncompressed baseline at keep_ratio = 1.0",
+        "none — uncompressed baseline at compression ratio = 1.0",
         "reference for retention/savings/improvement",
     )
     add(
         "Method: head_tail",
         "hyperparameters",
-        "keep first and last keep_ratio/2 of target-tokenizer context tokens",
-        "rule baseline; middle dropped; query preserved",
+        "keep first and last compression_ratio/2 of target-tokenizer context tokens",
+        "rule baseline; middle dropped; query preserved; compression_ratio = fraction of context kept",
     )
     add(
         "Method: bm25",
@@ -179,7 +211,7 @@ def build_hyperparameters(
         "Method: llmlingua",
         "hyperparameters",
         f"compressor={llm.get('model_name', 'Qwen/Qwen2.5-0.5B-Instruct')} fp16; rank_method=llmlingua; "
-        "target_token=round(context_tokens×keep_ratio); concate_question=false; iterative_size=200 "
+        "target_token=round(context_tokens×compression_ratio); concate_question=false; iterative_size=200 "
         "(short prompts <200 use max(16, tokens//2))",
         "small 0.5B compressor instead of paper's 7B; transformers 5 cache compatibility shim",
     )
@@ -196,7 +228,7 @@ def build_hyperparameters(
         "Method: llmlingua2",
         "hyperparameters",
         f"classifier={l2.get('model_name', 'microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank')}; "
-        "use_llmlingua2=true; token-level filter only; rate=keep_ratio; target_token=-1; "
+        "use_llmlingua2=true; token-level filter only; rate=compression_ratio; target_token=-1; "
         "max_batch_size=50; max_force_token=100",
         "BERT-base token classifier; actual target-token ratio can differ from requested rate",
     )

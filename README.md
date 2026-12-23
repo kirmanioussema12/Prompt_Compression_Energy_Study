@@ -330,7 +330,7 @@ Result (runner summary `experiments/runs/step10_pilot_reduced_2perdataset.jsonl.
 
 Percent columns are medians of per-sample baseline-relative values; negative energy saving or latency improvement means **worse than the uncompressed baseline**. Raw quality scores and energies have different scales across datasets, so use the per-dataset CSVs/plots for absolute values. With only 2 samples/dataset this is a pipeline/methodology demonstration, not a stable quality estimate.
 
-| method | keep ratio | n | quality retention % | total-energy saving % | target-energy saving % | e2e latency improvement % | compression latency s | compression GPU energy J | compression share % | actual keep ratio |
+| method | compression ratio | n | quality retention % | total-energy saving % | target-energy saving % | e2e latency improvement % | compression latency s | compression GPU energy J | compression share % | actual compression ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | identity | n/a | 8 | 100.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.00 |
 | head_tail | 0.75 | 8 | 100.00 | -9.91 | -8.67 | -39.35 | 0.08 | 1.54 | 1.51 | 0.75 |
@@ -369,7 +369,7 @@ What this small pilot already shows:
 
 `src/pcbench/analysis/` + `scripts/analyze_results.py`:
 - `aggregate.py` — keeps `status=="ok"` rows; per sample × condition takes the **median across repeats**; joins each sample to its own dataset identity baseline; computes quality retention, quality delta, end-to-end/target energy savings, latency improvement, compression energy share and compression energy over baseline; summarizes per dataset and overall with median, mean, IQR and n. A wide-format bug found on real data (when a metric is all-NaN for one condition, `groupby.apply` produced a ragged stacked table instead of one row per condition) was fixed by building explicit records and emitting consistent NaN keys; a regression test covers it.
-- `plots.py` — matplotlib (`Agg`) figures for **12 metrics**: 12 overview figures (one panel per dataset, one line per method across keep ratios) + 84 per-method figures (`by_method/<metric>/<method>.png`, panels for each dataset plus `ALL`), with n annotations, IQR whiskers, dashed identity baseline and exact target-vs-actual keep-ratio diagonal on the ratio metric.
+- `plots.py` — matplotlib (`Agg`) figures for **12 metrics**: 12 overview figures (one panel per dataset, one line per method across compression ratios) + 84 per-method figures (`by_method/<metric>/<method>.png`, panels for each dataset plus `ALL`), with n annotations, IQR whiskers, dashed identity baseline and exact requested-vs-actual compression-ratio diagonal on the ratio metric.
 - `report.py` — builds the hyperparameter table from configs + raw rows, writes CSV/markdown/PNG, generates all plots, writes `analysis_manifest.json`, and copies the public figure set to `docs/figures/`.
 - `scripts/analyze_results.py` — CLI entry point.
 
@@ -403,7 +403,7 @@ The analysis/plotting layer is `src/pcbench/analysis/` + `scripts/analyze_result
 It writes:
 - `summary_by_dataset.csv`, `summary_overall.csv`, `sample_level.csv` — medians, means, IQRs, and per-sample baseline-relative metrics;
 - `hyperparameters.csv` / `hyperparameters.md` / `hyperparameters_table.png` — the exact benchmark and method hyperparameters;
-- `figures/overview_<metric>.png` — **one figure per metric**, one panel per dataset, lines for **every method** against the keep-ratio hyperparameter (dashed reference = identity baseline);
+- `figures/overview_<metric>.png` — **one figure per metric**, one panel per dataset, lines for **every method** against the compression ratio (dashed reference = identity baseline);
 - `figures/by_method/<metric>/<method>.png` — **one figure per metric and per method**, panels for HotpotQA, GSM8K, MBPP, GovReport plus an ALL-datasets panel, with per-point `n` annotations;
 - copies of all public figures under `docs/figures/` (including `docs/figures/by_method/`).
 
@@ -422,11 +422,11 @@ Metrics plotted (all are defined in `src/pcbench/analysis/plots.py`):
 | `total_energy_gpu_j` | compressor + target-model GPU energy |
 | `target_energy_gpu_j` | target-model prefill + decode GPU energy |
 | `e2e_latency_s` | compressor + prefill + decode latency |
-| `keep_ratio_actual` | actual context-token ratio measured with the target tokenizer |
+| `keep_ratio_actual` | actual compression ratio (fraction of context tokens kept, measured with the target tokenizer; stored under the backwards-compatible column name) |
 
 Hyperparameter grid configured in `configs/experiment_pilot.yaml` / `configs/models.yaml` / `configs/methods.yaml`:
 - target `Qwen/Qwen2.5-0.5B-Instruct` fp16, CUDA graph `StaticCache` decode, greedy, max new tokens `hotpotqa=256, gsm8k=256, mbpp=512, govreport=512`;
-- keep-ratio hyperparameter grid `[0.75, 0.50, 0.25]` (fraction of original context tokens requested; query always preserved verbatim);
+- compression ratio grid `[0.75, 0.50, 0.25]` (fraction of original context tokens kept; lower = stronger compression; query always preserved verbatim; config/CSV field names retain `keep_ratios` / `keep_ratio_target`);
 - `head_tail`: first/last `ratio/2`; `bm25`: BM25 sentence selection restored to original order;
 - `selective_context`: GPT-2 self-information sentence scoring (fp16, CUDA), 512-token chunks with 512-token prefix;
 - `llmlingua`: Qwen2.5-0.5B compressor, `rank_method=llmlingua`, `concate_question=false`;
@@ -436,7 +436,7 @@ Hyperparameter grid configured in `configs/experiment_pilot.yaml` / `configs/mod
 
 ### Figure gallery (reduced pilot: 2 samples/dataset, 1 repeat, all methods & ratios)
 
-Committed PNGs under `docs/figures/` are generated from the reduced-pilot run; rerun the command above to refresh them. In every chart the black star at ratio 1.0 is the identity baseline, the dashed line is its reference level, points are medians across samples, whiskers are IQR, and `n = 2` samples per dataset per point in this pilot.
+Committed PNGs under `docs/figures/` are generated from the reduced-pilot run; rerun the command above to refresh them. “Compression ratio” in the plots means the **fraction of original context tokens kept** (0.25 = strongest compression, 1.0 = uncompressed identity baseline); internal CSV/config columns keep their original `keep_ratio_*` names. In every chart the black star at ratio 1.0 is the identity baseline, the dashed line is its reference level, points are medians across samples, whiskers are IQR, and `n = 2` samples per dataset per point in this pilot.
 
 **Hyperparameters set**
 
@@ -474,7 +474,7 @@ Full machine-readable table: [`docs/figures/hyperparameters.md`](docs/figures/hy
 
 **Compression-ratio adherence**
 
-![Actual keep ratio](docs/figures/overview_keep_ratio_actual.png)
+![Actual compression ratio (fraction kept)](docs/figures/overview_keep_ratio_actual.png)
 
 ### Per-method figures (12 metrics × 7 methods)
 

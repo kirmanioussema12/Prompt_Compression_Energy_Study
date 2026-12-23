@@ -206,8 +206,10 @@ def test_hyperparameters_and_report(tmp_path):
     hyper = build_hyperparameters(config, models_config, {}, raw, experiment_id="toy", warmups=1)
     text = "\n".join(hyper["component"] + " " + hyper["parameter"] + " " + hyper["value"])
     assert "Qwen/Qwen2.5-0.5B-Instruct" in text
-    grid = hyper[hyper["parameter"] == "keep_ratio hyperparameter grid"]["value"].iloc[0]
+    grid = hyper[hyper["parameter"] == "compression ratio grid"]["value"].iloc[0]
     assert "0.5" in grid
+    sampling = hyper[hyper["parameter"] == "sampling by method (actual)"]["value"].iloc[0]
+    assert "bm25: 1 samples/dataset × 1 repeat(s)" in sampling
     paths = write_hyperparameters(hyper, tmp_path / "report")
     assert (tmp_path / "report" / "hyperparameters.csv").exists()
     assert (tmp_path / "report" / "hyperparameters.md").exists()

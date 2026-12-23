@@ -1,8 +1,9 @@
-"""Matplotlib figures for prompt-compression metrics by method/hyperparameter.
+"""Matplotlib figures for prompt-compression metrics by method/compression ratio.
 
-The benchmark's main hyperparameter is the requested keep ratio
-(``keep_ratio_target`` in {0.25, 0.50, 0.75}); ``identity`` is the uncompressed
-baseline shown as a reference point at ratio 1.0.  For every metric we create:
+The benchmark's main hyperparameter is the requested compression ratio
+(stored as ``keep_ratio_target``: the fraction of original context tokens kept,
+in {0.25, 0.50, 0.75}); ``identity`` is the uncompressed baseline shown as a
+reference point at compression ratio 1.0.  For every metric we create:
 
 * an overview figure with one panel per dataset and one line per method, and
 * one figure per method with panels for each dataset plus an ALL-datasets panel.
@@ -145,7 +146,7 @@ METRICS: List[MetricSpec] = [
     ),
     MetricSpec(
         "keep_ratio_actual",
-        "Actual context keep ratio",
+        "Actual compression ratio (fraction of context kept)",
         "",
         reference=1.0,
         description="compressed context tokens / original context tokens, measured with the target tokenizer",
@@ -238,7 +239,7 @@ def _draw_baseline(ax, value: Optional[float], color: str = "#555555"):
 
 def _style_axis(ax, spec: MetricSpec, dataset: str, show_legend: bool = False):
     ax.set_title(DATASET_LABELS.get(dataset, dataset), fontsize=10)
-    ax.set_xlabel("keep_ratio target (hyperparameter)", fontsize=9)
+    ax.set_xlabel("compression ratio (fraction of context kept)", fontsize=9)
     ax.set_ylabel(_metric_axis_label(spec), fontsize=9)
     ax.grid(True, alpha=0.25, linewidth=0.6)
     if spec.key == "keep_ratio_actual":
@@ -308,8 +309,8 @@ def plot_metric_overview(aggregates: Dict, spec: MetricSpec, out_dir: Path) -> s
     elif n_vals:
         sample_note = "\nn per condition/dataset: " + ", ".join(str(v) for v in n_vals)
     fig.suptitle(
-        f"{spec.label} by method vs keep-ratio hyperparameter\n"
-        f"median across samples; whiskers = IQR; identity baseline dashed at ratio 1.0"
+        f"{spec.label} by method vs compression ratio\n"
+        f"median across samples; whiskers = IQR; identity baseline dashed at compression ratio 1.0"
         f"{sample_note}",
         fontsize=12,
     )
@@ -388,10 +389,10 @@ def plot_metric_by_method(aggregates: Dict, spec: MetricSpec, method: str, out_d
     for ax in axes_flat[len(panels):]:
         ax.set_visible(False)
     method_label = METHOD_LABELS.get(method, method)
-    extra = "" if method != "identity" else " (single baseline point at ratio 1.0)"
+    extra = "" if method != "identity" else " (single baseline point at compression ratio 1.0)"
     fig.suptitle(
         f"{spec.label} — method: {method_label}{extra}\n"
-        f"x = requested keep ratio; dashed line = identity baseline; median ± IQR across samples",
+        f"x = requested compression ratio (fraction of context kept); dashed line = identity baseline; median ± IQR across samples",
         fontsize=12,
     )
     fig.tight_layout(rect=(0, 0.01, 1, 0.93))
