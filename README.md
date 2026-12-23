@@ -72,7 +72,7 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [x] **Step 5** - `identity` baseline pipeline on 5 samples/dataset
 - [x] **Step 6** - `head_tail` and `bm25` compressors
 - [x] **Step 7** — `llmlingua2` compressor
-- [ ] **Step 8** — `selective_context` compressor
+- [x] **Step 8** — `selective_context` compressor
 - [ ] **Step 9** — `llmlingua` and `longllmlingua` with small compressor LM
 - [ ] **Step 10** — run pilot (30 × 4 datasets × 19 conditions × 3 repeats)
 - [ ] **Step 11** — analyze pilot (aggregation, quality retention, energy savings, plots)
@@ -239,3 +239,27 @@ End-to-end GPU mini-run (target + LLMLingua-2 loaded simultaneously, 1 sample/da
 - **4/4 rows `status=ok`**, 0 errors, 30.3 s (trial loop 19.6 s after 49.3 s target load and 34 s compressor load).
 - Peak allocated VRAM 1.71–2.00 GB (both models resident), below the 3.5 GB limit.
 - Trial examples: HotpotQA 1283→644 context tokens (0.502), compression 0.449 s/1.20 J, total 11.23 J, 1.59 s e2e; GSM8K 1661→973 (0.586), 0.343 s/6.33 J, total 194.91 J, 7.44 s e2e; MBPP 183→92 (0.503), 0.141 s/3.64 J, total 24.94 J, 1.22 s e2e, Pass@1=1.0; GovReport 2933→1425 (0.486), 0.818 s/13.36 J, total 166.57 J, 6.31 s e2e, ROUGE-L 0.133. Answer quality on these single examples is not a reliable estimate; the pilot aggregates 30 samples × 3 repeats.
+
+## Step 8 — `selective_context` compressor (done)
+
+`src/pcbench/compressors/selective_context.py` implements the self-information principle of Selective Context (Li et al., EMNLP 2023) at sentence granularity: a small causal LM (`gpt2`, fp16, ~0.3 GB VRAM) scores each token's negative log-likelihood, sentence scores are the mean token self-information, and the highest-scoring sentences are packed to the target token budget (shared `_selection_utils` selection). Contexts longer than GPT-2's 1024-position limit are scored in 512-token chunks with a 512-token prefix window, so no context is truncated before scoring. Scoring is inside the measured `compress()` phase.
+
+Validation with the target tokenizer:
+```powershell
+.\.venv\Scripts\python scripts\check_compressor_ratios.py --methods selective_context --samples 5 `
+  --ratios 0.75,0.5,0.25 --json-out experiments/runs/step8_selective_context_ratio_check.json
+```
+- Loaded in 15.8 s, zero empty outputs across 60 compressions.
+- Ratios are exact because selection uses the target tokenizer directly: HotpotQA/GSM8K/GovReport actual ratios 0.750/0.500/0.250 (max error 0.000); MBPP actual 0.743/0.503/0.251 (max error ≤0.007) on the 5-sample check.
+- Mean compression latency 0.16–1.49 s/sample.
+
+End-to-end GPU mini-run (target + GPT-2 resident, 1 sample/dataset, ratio 0.5):
+```powershell
+.\.venv\Scripts\python -m pcbench.cli run --config configs/experiment_pilot.yaml `
+  --experiment-id step8_selective_context --methods selective_context --keep-ratios 0.5 `
+  --samples-per-dataset 1 --repeats 1 --warmups 1 --no-resume `
+  --out experiments/runs/step8_selective_context_1perdataset_r50.jsonl
+```
+- **4/4 rows `status=ok`**, 0 errors, 30.5 s (trial loop 23.9 s).
+- Peak allocated VRAM 1.28–1.58 GB (target + GPT-2 + scoring activations), below the 3.5 GB limit.
+- Trial examples: HotpotQA 1283→642 (0.500), compression 0.619 s/1.54 J, total 4.78 J; GSM8K 1661→830 (0.500), 0.574 s/4.62 J, total 168.31 J; MBPP 183→92 (0.503), 0.947 s/15.15 J, total 24.84 J; GovReport 2933→1466 (0.500), 1.235 s/14.27 J, total 236.56 J. Compression energy on short MBPP is noisy because the 0.95 s scoring phase sits mostly at idle/boost transitions on the 45 W laptop GPU.
