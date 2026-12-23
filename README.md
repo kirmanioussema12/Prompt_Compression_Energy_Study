@@ -70,7 +70,7 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [x] **Step 3** - download 4 datasets, build `data/processed/*_pilot30.jsonl`
 - [x] **Step 4** - `evaluation/` metrics + unit tests
 - [x] **Step 5** - `identity` baseline pipeline on 5 samples/dataset
-- [ ] **Step 6** - `head_tail` and `bm25` compressors
+- [x] **Step 6** - `head_tail` and `bm25` compressors
 - [ ] **Step 7** — `llmlingua2` compressor
 - [ ] **Step 8** — `selective_context` compressor
 - [ ] **Step 9** — `llmlingua` and `longllmlingua` with small compressor LM
@@ -145,7 +145,7 @@ Pilot set sizes and Qwen2.5 tokenizer counts (recorded in `experiments/results/s
 |---|---|---|---|---|
 | hotpotqa | 30 | 1292.5 (975–2479) | 26.5 | 1347.5 (1038–2558) |
 | gsm8k | 30 | 1661 (fixed 8-shot) | 64 | 1755 (1721–1819) |
-| mbpp | 30 | 183 (fixed 3-shot) | 40 | 253 (246–273) |
+| mbpp | 30 | 183 (fixed 3-shot) | 62 | 275 (265–301) |
 | govreport | 30 | 2602.5 (1244–2968) | 7 | 2638.5 (1280–3004) |
 
 All 120 samples have non-empty context/query/gold, unique ids and valid UTF-8; every prompt fits the 4096-token static cache with `max_new_tokens=512`. Total unit tests: 24 passing (5 new dataset-builder tests).
@@ -180,3 +180,38 @@ Validation run:
 Result: **60/60 rows `status=ok`** (5 samples × 4 datasets × 3 repeats), 0 errors, 264.7 s, `gpu_backend=power_sampler`, CPU energy unavailable (`total_energy_cpu_j=null`), all target energies measured. First-repeat baseline quality (mean): HotpotQA F1 0.395, GSM8K accuracy 0.400, MBPP Pass@1 0.800, GovReport ROUGE-L 0.203. Median target GPU energy: 22.0 J (HotpotQA), 223.0 J (GSM8K, 256 output tokens), 16.5 J (MBPP, short code), 166.5 J (GovReport); peak allocated VRAM 1.04–2.18 GB. Raw JSONL/summary are git-ignored under `experiments/runs/`.
 
 Unit tests: **49 passing** (new tests for condition grid, identity compression, trial energy/quality row, error capture, resumable runner, and MBPP signature extraction).
+
+## Step 6 — `head_tail` and `bm25` compressors (done)
+
+`src/pcbench/compressors/`:
+- `_token_utils.py` — `TokenizerAdapter` (target-model token counting/truncation) and deterministic regex sentence splitting shared by selection methods.
+- `_selection_utils.py` — shared sentence-budget selection: rank sentences by score, greedily add those that fit the target-model token budget, then fill any remaining gap with a truncated next-best sentence. A query-preservation test asserts the runner always sends the **original** query separately from compressed context.
+- `head_tail.py` — keeps the first/last `keep_ratio/2` share of context tokens (documented baseline).
+- `bm25.py` — BM25 sentence selection using `rank_bm25` (`query` as search query); selected sentences are restored to original order to preserve coherence.
+- **BM25/fragment selection optimization:** tokenizer calls are kept O(number of sentences) by precomputing sentence token counts, using additive budget estimates in the greedy pass, and shrinking truncated fragments by the observed token overshoot instead of one token at a time. On GovReport this brought BM25 compression latency down from ~1.4–2.1 s to ~0.05–0.54 s, with actual ratios matching within 0.007.
+
+Validation helpers:
+- `scripts/check_compressor_ratios.py --methods head_tail,bm25 --ratios 0.75,0.5,0.25 --samples 5` — tokenizer-only ratio/latency/empty-output check over 5 samples per dataset.
+- Tokenizer-only validation: max absolute ratio error ≤ 0.004 (`head_tail`) and ≤ 0.007 (`bm25`), zero empty outputs.
+
+Integration run (5 samples/dataset, ratio 0.5, repeats 1, 1 warmup, GPU target model):
+```powershell
+.\.venv\Scripts\python -m pcbench.cli run --config configs/experiment_pilot.yaml `
+  --experiment-id step6_headtail_bm25 --methods head_tail,bm25 `
+  --keep-ratios 0.5 --samples-per-dataset 5 --repeats 1 --warmups 1 --no-resume `
+  --out experiments/runs/step6_headtail_bm25_5perdataset_r50.jsonl
+```
+Result: **40/40 rows `status=ok`**, 0 errors, 258.6 s; `gpu_backend=power_sampler`; all phases energy-measured. Mean compression latency / compression GPU energy and mean quality score at ratio 0.5:
+
+| method | dataset | compression latency (s) | compression GPU energy (J) | quality score (mean) |
+|---|---|---:|---:|---:|
+| head_tail | hotpotqa | 0.025 | 0.26 | 0.257 |
+| head_tail | gsm8k | 0.089 | 2.35 | 0.400 |
+| head_tail | mbpp | 0.004 | 0.10 | 0.800 |
+| head_tail | govreport | 0.045 | 1.25 | 0.180 |
+| bm25 | hotpotqa | 0.051 | 1.44 | 0.380 |
+| bm25 | gsm8k | 0.191 | 6.01 | 0.400 |
+| bm25 | mbpp | 0.016 | 0.40 | 0.800 |
+| bm25 | govreport | 0.536 | 4.42 | 0.198 |
+
+Note these are single-repeat step-validation numbers; the pilot uses 3 repeats and reports medians/IQR. Raw JSONL is git-ignored under `experiments/runs/`. Unit tests: **50 passing** (new query-preservation test for compression).

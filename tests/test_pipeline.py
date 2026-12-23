@@ -159,6 +159,35 @@ def test_run_trial_identity_quality_and_energy():
     assert target.calls[0][1] == "Where?"
 
 
+def test_run_trial_preserves_original_query_when_context_compressed():
+    class ToyCompressor:
+        name = "toy"
+
+        def compress(self, context, query, keep_ratio):
+            # A compressor only sees context/query and returns compressed context;
+            # it must not absorb or alter the query.
+            return f"short context (ratio={keep_ratio})"
+
+    target = FakeTarget()
+    sample = _sample(query="Exact original question?")
+    row = run_trial(
+        target,
+        ToyCompressor(),
+        sample,
+        experiment_id="exp",
+        method="toy",
+        keep_ratio_target=0.5,
+        repeat=0,
+        max_new_tokens=32,
+        meter=FakeMeter(),
+    )
+    assert row["status"] == "ok", row["error"]
+    assert target.calls[0][1] == "Exact original question?"
+    assert target.calls[0][0] == "short context (ratio=0.5)"
+    assert row["context_tokens_compressed"] < row["context_tokens_original"]
+    assert row["keep_ratio_actual"] < 1.0
+
+
 def test_run_trial_records_generation_error():
     row = run_trial(
         FakeTarget(fail=True),
