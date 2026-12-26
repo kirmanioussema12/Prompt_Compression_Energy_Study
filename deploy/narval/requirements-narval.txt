@@ -1,0 +1,25 @@
+# Exact versions matching the laptop validation environment for Narval.
+# Install requirements.txt first (unpinned system tools), then this file to pin
+# the ML/analysis stack that was used for Steps 0-11.
+accelerate==1.15.0
+datasets==5.2.0
+llmlingua==0.2.2
+matplotlib==3.10.9
+nltk==3.10.4
+numpy==2.2.6
+nvidia-ml-py==13.620.70
+pandas==2.3.3
+protobuf==7.37.1
+psutil==7.2.2
+pytest==9.2.0
+PyYAML==6.0.5
+rank-bm25==0.2.2
+rich==15.0.0
+rouge-score==0.1.2
+safetensors==0.8.0
+scipy==1.15.3
+seaborn==0.13.2
+sentencepiece==0.2.3
+tokenizers==0.23.3
+tqdm==4.70.2
+transformers==5.20.2

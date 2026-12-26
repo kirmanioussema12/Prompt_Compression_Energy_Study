@@ -483,3 +483,35 @@ Every metric also has one dedicated figure per method at `docs/figures/by_method
 Example — end-to-end GPU energy saving for `llmlingua2`:
 
 ![llmlingua2 energy saving per method figure](docs/figures/by_method/energy_saving_pct/llmlingua2.png)
+
+## Narval (Digital Research Alliance) deployment
+
+Narval is currently in the Alliance-mandated **external network shutdown
+(2026-12-23 to 2027-01-05)**, so the cluster cannot be reached yet. The local
+migration prep is complete and lives in [`deploy/narval/`](deploy/narval/):
+
+- `README.md` — step-by-step runbook for after Narval reopens (SSH/Duo,
+  bundle transfer, SLURM account/GPU check, login-node environment setup,
+  smoke test, resume, analysis, copying results back);
+- `env_setup.sh` + `requirements-narval.txt` + `download_models.py` — create
+  a Linux `.venv` on a login node and cache the three HuggingFace models onto
+  scratch (A100 compute nodes have no internet);
+- `smoke_test.sh` — short 1-sample/dataset A100 GPU smoke job (`identity`,
+  `head_tail`, `llmlingua2`) to validate CUDA/NVML/offline caches;
+- `resume_step12.sh` — resumes the paused staged run
+  (`step12_staged_fast_5samples_2repeats.jsonl`, 436/640 ok rows) and runs
+  the remaining 204 fast-method trials without `--no-resume`, so completed
+  rows are skipped automatically;
+- `analyze_staged.sh` — CPU SLURM job that combines the 640 fast rows with the
+  24 reduced LongLLMLingua rows (664 total) into
+  `experiments/results/staged_pilot/` and `docs/figures/`;
+- `build_bundle.py` — builds the portable transfer archive (no Windows
+  `.venv`, `.git`, raw data, or derived results). The archive is outside the
+  repo at
+  `C:\Users\MSI\Desktop\Experiments\pcbench_narval_bundle_20261226.tar.gz`.
+
+After 2027-01-05, test `ssh computecanada` from PowerShell and follow
+[`deploy/narval/README.md`](deploy/narval/README.md). The SLURM scripts have an
+`--account=def-XXXX` placeholder; confirm the real allocation account with
+`sacctmgr -nP show assoc user $USER format=account` on the login node and pass
+`--account=<account>` to `sbatch` (or edit the script).
