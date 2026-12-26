@@ -1,8 +1,15 @@
-"""Experiment runner: method blocks, warmups, repeats, resumable JSONL output."""
+"""Experiment runner: method blocks, warmups, repeats, resumable JSONL output.
+
+Method blocks remain outermost so only one compressor is loaded at a time, but
+the trial order within a method can be deterministically randomized
+(``task_order: randomized`` + ``seed``) to spread time/thermal drift across
+conditions, datasets, samples and repeats.
+"""
 
 from __future__ import annotations
 
 import json
+import random
 import time
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
@@ -87,6 +94,13 @@ def run_experiment(
     keep_ratios = list(config.get("keep_ratios", [0.75, 0.50, 0.25]))
     repeats = int(config.get("repeats", 1))
     warmups = int(config.get("warmups", 0))
+    seed = int(config.get("seed", 42))
+    sample_selection = str(config.get("sample_selection", "first")).strip().lower()
+    if sample_selection not in {"first", "random"}:
+        raise ValueError("sample_selection must be 'first' or 'random'")
+    task_order = str(config.get("task_order", "sequential")).strip().lower()
+    if task_order not in {"sequential", "randomized"}:
+        raise ValueError("task_order must be 'sequential' or 'randomized'")
     decoding = config.get("decoding", {}) or {}
     do_sample = bool(decoding.get("do_sample", False))
     temperature = float(decoding.get("temperature", 1.0))
@@ -130,15 +144,18 @@ def run_experiment(
 
     written_ok = 0
     written_err = 0
+    written_truncated = 0
     skipped = 0
     t_start = time.perf_counter()
     try:
         with out_path.open("a", encoding="utf-8") as fh:
             for method in methods:
                 conditions = conditions_by_method.get(method, [])
-                # Build the pending task list for this method first; skip
-                # instantiating a compressor if everything is already done.
-                tasks = []
+                # Build the full task list for this method first; shuffle it
+                # deterministically if requested (before filtering completed
+                # rows so resume keeps the same order), then skip instantiating
+                # a compressor if everything is already done.
+                method_tasks = []
                 for cond in conditions:
                     for ds in datasets:
                         samples = samples_by_dataset.get(ds, [])
@@ -154,10 +171,17 @@ def run_experiment(
                                     "repeat": repeat,
                                 }
                                 key = row_key(cand)
-                                if key in completed:
-                                    skipped += 1
-                                    continue
-                                tasks.append((cond, ds, sample, repeat, max_new, key))
+                                method_tasks.append(
+                                    (cond, ds, sample, repeat, max_new, key)
+                                )
+                if task_order == "randomized":
+                    random.Random(f"{seed}:{method}:task-order").shuffle(method_tasks)
+                tasks = []
+                for task in method_tasks:
+                    if task[-1] in completed:
+                        skipped += 1
+                    else:
+                        tasks.append(task)
                 if not tasks:
                     log(f"[skip] method={method}: all {len(conditions)} condition(s) already complete")
                     continue
@@ -208,6 +232,8 @@ def run_experiment(
                         completed.add(key)
                         if row["status"] == "ok":
                             written_ok += 1
+                            if row.get("hit_max_new_tokens"):
+                                written_truncated += 1
                         else:
                             written_err += 1
                             free_cuda_memory(getattr(target, "device", None))
@@ -221,6 +247,7 @@ def run_experiment(
                             f"tokens {row['prompt_tokens_original']}->{row['prompt_tokens_compressed']} | "
                             f"out={row['output_tokens']} | q={score_s} | E={energy_s} | "
                             f"e2e={elapsed:.0f}s elapsed"
+                            + (" | TRUNCATED@max_new_tokens" if row.get("hit_max_new_tokens") else "")
                             + (f" | ERROR: {row['error']}" if row["status"] != "ok" else "")
                         )
                 finally:
@@ -246,8 +273,12 @@ def run_experiment(
         "out_path": str(out_path),
         "written_ok": written_ok,
         "written_error": written_err,
+        "written_truncated": written_truncated,
         "skipped_existing": skipped,
         "elapsed_s": round(time.perf_counter() - t_start, 2),
+        "seed": seed,
+        "sample_selection": sample_selection,
+        "task_order": task_order,
         "meter": meter.identify() if hasattr(meter, "identify") else {},
     }
     log(

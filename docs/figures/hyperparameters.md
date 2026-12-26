@@ -7,6 +7,7 @@
 | Target model | decoding | greedy (do_sample=false, temperature=1.0, top_p=1.0) | batch size 1, flash/sdpa default attention |
 | Target model | max_new_tokens by dataset | hotpotqa=256, gsm8k=256, mbpp=512, govreport=512 |  |
 | Target model | decode mode | cuda_graph_static_cache | persistent StaticCache + CUDA graph replay |
+| Target model | static cache max length | 4096 | CUDA-graph StaticCache capacity; prompts longer than capacity fall back to eager decoding |
 | Energy meter | backend | GPU: power_sampler @ 50 Hz trapezoid integration; power_limit=enforced GPU limit (45 W) W; implausible samples rejected; CPU energy unavailable on Windows |  |
 | Benchmark grid | datasets | hotpotqa, gsm8k, mbpp, govreport |  |
 | Benchmark grid | samples per dataset (actual) | govreport=5, gsm8k=5, hotpotqa=5, mbpp=5 | unique samples present across all rows; see 'sampling by method' for staged counts |
@@ -14,9 +15,14 @@
 | Benchmark grid | repeats (actual max + 1) | 2 | per sample × dataset × condition |
 | Benchmark grid | sampling by method (actual) | identity: 5 samples/dataset × 2 repeat(s); head_tail: 5 samples/dataset × 2 repeat(s); bm25: 5 samples/dataset × 2 repeat(s); selective_context: 5 samples/dataset × 2 repeat(s); llmlingua2: 5 samples/dataset × 2 repeat(s); llmlingua: 5 samples/dataset × 2 repeat(s); longllmlingua: 2 samples/dataset × 1 repeat(s) | mixed counts indicate a staged run with expensive methods kept at a reduced sample count |
 | Benchmark grid | warmups | 2 | unmeasured target and per-compressor warm-up calls |
+| Benchmark grid | sample selection | first | first = legacy prefix; random = seeded common subset shared by all methods |
+| Benchmark grid | task order | sequential | randomized shuffles trials within each method block deterministically using seed |
 | Benchmark grid | seed | 42 |  |
 | Benchmark grid | experiment id | step12_staged_pilot |  |
 | Benchmark grid | successful trial rows analysed | 664 |  |
+| Benchmark grid | output truncation (finish_reason=length) | overall=21.1% (140/664); govreport=21.1% (35/166), gsm8k=63.3% (105/166), hotpotqa=0.0% (0/166), mbpp=0.0% (0/166) | generation reached max_new_tokens; see truncation_diagnostics.csv for per-method/ratio detail |
+| Analysis | bootstrap median CI | 500 resamples, seed=42 | non-parametric percentile 95% CI on sample-level medians in bootstrap_ci.csv |
+| Analysis | paired tests | two-sided Wilcoxon signed-rank vs baseline zero saving/improvement/quality-change; BH FDR per dataset x metric | sample-level; low n per dataset means exploratory evidence only; see paired_wilcoxon.csv |
 | Benchmark grid | failed rows | excluded from analysis | status != 'ok' rows stay in raw JSONL but are dropped by load_results |
 | Method: identity | hyperparameters | none — uncompressed baseline at compression ratio = 1.0 | reference for retention/savings/improvement |
 | Method: head_tail | hyperparameters | keep first and last compression_ratio/2 of target-tokenizer context tokens | rule baseline; middle dropped; query preserved; compression_ratio = fraction of context kept |

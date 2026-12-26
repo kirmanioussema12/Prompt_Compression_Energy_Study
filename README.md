@@ -442,6 +442,88 @@ What the larger staged run shows:
 - **`llmlingua` / `longllmlingua`** confirm the central cost finding: target-model energy falls (llmlingua +21% to +27%, longllmlingua +8% to +35% median), but the compressor consumes **44–58%** and **66–82%** of total trial GPU energy respectively, producing **-67% to -74%** and **-156% to -258%** median total-energy saving and 2.6–29.2 s compressor latency (end-to-end latency improvement -164% to -1241%). LongLLMLingua's question-aware scoring remains especially expensive.
 - Because LongLLMLingua uses the smaller reused set, fast-vs-long comparisons are descriptive only. All 664 rows, per-dataset summaries (`summary_by_dataset.csv`), sample-level tables, and 96 figures are in `experiments/results/staged_pilot/` and `docs/figures/`.
 
+## Pre-Narval hardening and main-run readiness (2026-12-26)
+
+The completed RTX 2050 staged state is preserved on branch
+`experiment/rtx2050-staged-pilot-v1` (commit `dcd1590`) before this hardening
+work on `main`. The staged raw rows were **not** rerun: the default runner
+policy remains backwards-compatible (`sample_selection: first`,
+`task_order: sequential`, pilot max-new-token settings and 4096 cache), and the
+664-row analysis was regenerated with the enhanced reporting layer without a
+GPU job.
+
+### Runner and dataset changes
+
+- **Seeded common sample subsets:** `--sample-selection {first,random}` (and
+  `sample_selection` in configs) selects either the legacy prefix or a fixed
+  seeded subset shared by every method. The summary JSON now records the
+  effective config, policy, seed, and selected sample IDs. Random selection
+  draws from the largest available processed pool rather than a tiny exact
+  prefix file.
+- **Randomized within-method trial order:** `--task-order {sequential,randomized}`
+  (and `task_order` in configs) deterministically shuffles each method's full
+  task list using the run seed *before* filtering completed resume keys.
+  Method blocks remain outermost because only one compressor is loaded at a
+  time; this avoids confounding condition/dataset with time/thermal drift
+  within each method. Resuming reproduces the same order.
+- **Truncation tracking:** every new row records
+  `hit_max_new_tokens` (`finish_reason == "length"`); run summaries count
+  `written_truncated`; logs mark truncated trials; analysis derives the flag
+  for legacy rows from `finish_reason`.
+- **Target cache override:** `target_max_cache_len` in an experiment config
+  (or `--max-cache-len`) sets the CUDA-graph `StaticCache` capacity. Staged
+  runs used 4096; `configs/experiment_main.yaml` uses 6144 for the longer
+  pilot100 GovReport prompts (about +25 MB KV cache on the 0.5B target).
+- **Pilot100 processed sets built:** `data/processed/*_pilot100.jsonl`
+  contain 100 samples for every dataset. HotpotQA, GSM8K and MBPP are the
+  deterministic prefix of the pilot30 files. The original GovReport
+  1000–3000 report-token filter yields only 58 documents, so pilot100 uses
+  `scripts/build_pilot_sets.py --samples 100 --govreport-max-tokens 4000`
+  (1000–4000 range; prompt tokens 1280–4033, median 3188.5). The main CLI dry
+  run now reports 19 conditions × 4 datasets × 100 samples × 3 repeats =
+  **22,800 planned trials**. `target_max_cache_len=6144` covers the longest
+  pilot100 prompt (4033) + 1024 new tokens (5057).
+- **Main generation budgets raised after finding truncation:** staged
+  diagnostics showed **140/664 trials (21.1%) hit `max_new_tokens`** — GSM8K
+  105/166 (63.3%, cap 256) and GovReport 35/166 (21.1%, cap 512); HotpotQA and
+  MBPP had 0%. Because truncation can bias quality, latency and energy
+  comparisons, `configs/experiment_main.yaml` raises GSM8K to **768** and
+  GovReport to **1024** new tokens (HotpotQA 256 and MBPP 512 unchanged).
+- **Main run / analysis SLURM scripts added:**
+  `deploy/narval/run_main.sh` (resumable 12 h job for the 22,800-trial grid;
+  resubmit if the walltime limit interrupts a method block) and
+  `deploy/narval/analyze_main.sh` (writes `experiments/results/main_pilot100/`
+  and refreshes public figures). `configs/experiment_main.yaml` uses
+  `task_order: randomized` and seed 42.
+
+### Analysis changes
+
+- `aggregate.py` now also writes `included_samples.csv` (exact sample coverage
+  per method/condition/trial), `truncation_diagnostics.csv` (per
+  dataset/method/condition truncation %, output-token stats, finish-reason
+  counts), and `summary_macro.csv` (equal-dataset-weight mean/median of the
+  four per-dataset medians; `summary_overall.csv` remains pooled-sample).
+- `stats.py` adds deterministic non-parametric **bootstrap 95% CIs for
+  medians** (`bootstrap_ci.csv`, 500 resamples, seed 42; configurable with
+  `--bootstrap-samples/--bootstrap-seed`) and **paired two-sided Wilcoxon
+  signed-rank tests** against baseline zero saving/improvement/quality change
+  (`paired_wilcoxon.csv`, BH FDR within each dataset × metric family). These
+  are exploratory with the small staged n.
+- `analysis_manifest.json` now records truncation summaries, sample manifest
+  counts, sample selection, task order, and analysis settings; the
+  hyperparameter table includes selection/order, cache capacity, truncation,
+  and paired-test/bootstrap notes.
+- **Staged diagnostics finding:** 140/664 truncated rows; e.g. ALL pooled
+  paired tests are significant after BH FDR for the large `llmlingua` and
+  `longllmlingua` total-energy penalties, while several small 5-sample/dataset
+  positive savings are not significant. GovReport/GSM8K truncation means
+  staged quality-retention numbers should be read as pilot evidence only; do
+  not pool them with main-run results (which use larger generation budgets and
+  100 prompts/dataset).
+- Full test suite: **62 passing**. A short local GPU smoke trial with the main
+  config validated `max_cache_len=6144`, randomized order and truncation flags
+  (`experiments/runs/smoke_enhanced_main_20261226.jsonl`).
+
 ## Plots and hyperparameters (matplotlib)
 
 The analysis/plotting layer is `src/pcbench/analysis/` + `scripts/analyze_results.py`. The committed public figures under `docs/figures/` are regenerated from the staged 664-trial analysis (Step 12); the earlier reduced-pilot command from Step 11 remains valid for the historical 152-row outputs.
@@ -457,6 +539,9 @@ The analysis/plotting layer is `src/pcbench/analysis/` + `scripts/analyze_result
 
 It writes:
 - `summary_by_dataset.csv`, `summary_overall.csv`, `sample_level.csv` — medians, means, IQRs, and per-sample baseline-relative metrics;
+- `summary_macro.csv` — equal-dataset-weight macro summaries of the per-dataset medians;
+- `truncation_diagnostics.csv` and `included_samples.csv` — output truncation/output-length diagnostics and exact sample coverage;
+- `bootstrap_ci.csv` and `paired_wilcoxon.csv` — bootstrap median 95% CIs and paired Wilcoxon tests vs baseline (BH FDR);
 - `hyperparameters.csv` / `hyperparameters.md` / `hyperparameters_table.png` — the exact benchmark and method hyperparameters;
 - `figures/overview_<metric>.png` — **one figure per metric**, one panel per dataset, lines for **every method** against the compression ratio (dashed reference = identity baseline);
 - `figures/by_method/<metric>/<method>.png` — **one figure per metric and per method**, panels for HotpotQA, GSM8K, MBPP, GovReport plus an ALL-datasets panel, with per-point `n` annotations;
@@ -479,8 +564,8 @@ Metrics plotted (all are defined in `src/pcbench/analysis/plots.py`):
 | `e2e_latency_s` | compressor + prefill + decode latency |
 | `keep_ratio_actual` | actual compression ratio (fraction of context tokens kept, measured with the target tokenizer; stored under the backwards-compatible column name) |
 
-Hyperparameter grid configured in `configs/experiment_pilot.yaml` / `configs/models.yaml` / `configs/methods.yaml`:
-- target `Qwen/Qwen2.5-0.5B-Instruct` fp16, CUDA graph `StaticCache` decode, greedy, max new tokens `hotpotqa=256, gsm8k=256, mbpp=512, govreport=512`;
+Hyperparameter grid configured in `configs/experiment_pilot.yaml` / `configs/models.yaml` / `configs/methods.yaml` (staged pilot values shown; the main config raises GSM8K to 768 and GovReport to 1024 new tokens and uses a 6144-token static cache):
+- target `Qwen/Qwen2.5-0.5B-Instruct` fp16, CUDA graph `StaticCache` decode (4096 staged / 6144 main), greedy, max new tokens `hotpotqa=256, gsm8k=256, mbpp=512, govreport=512` (staged); main `hotpotqa=256, gsm8k=768, mbpp=512, govreport=1024`;
 - compression ratio grid `[0.75, 0.50, 0.25]` (fraction of original context tokens kept; lower = stronger compression; query always preserved verbatim; config/CSV field names retain `keep_ratios` / `keep_ratio_target`);
 - `head_tail`: first/last `ratio/2`; `bm25`: BM25 sentence selection restored to original order;
 - `selective_context`: GPT-2 self-information sentence scoring (fp16, CUDA), 512-token chunks with 512-token prefix;
@@ -560,17 +645,28 @@ migration prep is complete and lives in [`deploy/narval/`](deploy/narval/):
 - `analyze_staged.sh` — CPU SLURM job that combines the 640 fast rows with the
   24 reduced LongLLMLingua rows (664 total) into
   `experiments/results/staged_pilot/` and `docs/figures/`;
+- `run_main.sh` — resumable 12 h A100 job for the full 22,800-trial main grid
+  using `data/processed/*_pilot100.jsonl`, `configs/experiment_main.yaml`
+  (randomized within-method order, larger GSM8K/GovReport generation budgets,
+  6144-token static cache), and the new truncation/summary logging. Resubmit
+  the script after a walltime interruption; completed `status=ok` rows are
+  skipped;
+- `analyze_main.sh` — CPU SLURM job that writes
+  `experiments/results/main_pilot100/` (including macro, truncation, bootstrap
+  CI and paired-test tables) and copies public figures;
 - `build_bundle.py` — builds the portable transfer archive including the
   completed raw experiment JSONLs, `experiments/results/` (both reduced and
-  staged analyses), and `docs/figures/`, while excluding the Windows `.venv`,
-  `.git`, and raw dataset downloads. The archive is outside the repo at
+  staged analyses), pilot100 processed sets, and `docs/figures/`, while
+  excluding the Windows `.venv`, `.git`, and raw dataset downloads. The
+  archive is outside the repo at
   `C:\Users\MSI\Desktop\Experiments\pcbench_narval_bundle_20261226.tar.gz`.
 
-The local staged run is now **complete and analysed** (640/640 fast rows ok,
-0 errors; 664-row combined analysis; regenerated figures and hyperparameter
-table). The remaining use of Narval is to validate the environment/GPU with
-the smoke test and, when ready, run the full main-scale Step 12 (100–200
-examples) and Step 13 experiments.
+The local staged run is **complete and analysed** (640/640 fast rows ok,
+0 errors; 664-row combined analysis; regenerated figures and enhanced tables).
+The main grid is also prepared locally: pilot100 processed sets exist for all
+four datasets and `run_main.sh`/`analyze_main.sh` are ready. The remaining use
+of Narval is to validate the environment/GPU with the smoke test and then run
+the full main-scale Step 12 (22,800 trials) and Step 13 experiments.
 
 After 2027-01-05, test `ssh computecanada` from PowerShell and follow
 [`deploy/narval/README.md`](deploy/narval/README.md). The SLURM scripts have an

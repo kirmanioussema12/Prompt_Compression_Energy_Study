@@ -6,15 +6,23 @@ import json
 
 import pytest
 
+from pcbench.cli import load_samples_for_dataset, select_samples
 from pcbench.compressors import IdentityCompressor, create_compressor
-from pcbench.datasets import PromptSample
+from pcbench.datasets import PromptSample, save_samples_jsonl
 from pcbench.models import GenerationResult
 from pcbench.runner import build_conditions, load_completed_keys, run_experiment, run_trial
 
 
-def _sample(dataset="hotpotqa", gold="Paris", meta=None, context="ctx " * 10, query="Where?"):
+def _sample(
+    dataset="hotpotqa",
+    gold="Paris",
+    meta=None,
+    context="ctx " * 10,
+    query="Where?",
+    sample_id=None,
+):
     return PromptSample(
-        sample_id=f"{dataset}_000",
+        sample_id=sample_id or f"{dataset}_000",
         dataset=dataset,
         task="task",
         context=context,
@@ -64,9 +72,10 @@ class FakeTarget:
     name = "fake-target"
     device = "cpu"
 
-    def __init__(self, answer="Paris", fail=False):
+    def __init__(self, answer="Paris", fail=False, finish_reason="eos"):
         self.answer = answer
         self.fail = fail
+        self.finish_reason = finish_reason
         self.calls = []
 
     def count_tokens(self, text):
@@ -97,7 +106,7 @@ class FakeTarget:
             gpu_temp_start_c=50.0,
             gpu_temp_end_c=52.0,
             gpu_backend="fake",
-            finish_reason="eos",
+            finish_reason=self.finish_reason,
             model_name=self.model_name,
             decode_mode="fake",
         )
@@ -155,8 +164,26 @@ def test_run_trial_identity_quality_and_energy():
     assert row["e2e_latency_s"] == pytest.approx(row["compression_latency_s"] + 0.3)
     assert row["output_text"] == "Paris"
     assert row["repeat"] == 0 and row["method"] == "identity"
+    assert row["hit_max_new_tokens"] is False
     # query passed unchanged
     assert target.calls[0][1] == "Where?"
+
+
+def test_run_trial_flags_length_truncation():
+    row = run_trial(
+        FakeTarget(finish_reason="length"),
+        IdentityCompressor(),
+        _sample(),
+        experiment_id="exp",
+        method="identity",
+        keep_ratio_target=None,
+        repeat=0,
+        max_new_tokens=4,
+        meter=FakeMeter(),
+    )
+    assert row["status"] == "ok"
+    assert row["finish_reason"] == "length"
+    assert row["hit_max_new_tokens"] is True
 
 
 def test_run_trial_preserves_original_query_when_context_compressed():
@@ -248,3 +275,94 @@ def test_run_experiment_resume_and_counts(tmp_path):
     assert summary2["written_ok"] == 0 and summary2["skipped_existing"] == 2
     assert len(target.calls) == calls_before
     assert len(out.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_run_experiment_randomized_order_deterministic_and_resumable(tmp_path):
+    samples = {
+        "hotpotqa": [
+            _sample(sample_id=f"h{i}", context="ctx " * (i + 2))
+            for i in range(2)
+        ],
+        "mbpp": [_sample(dataset="mbpp", sample_id="m0", gold="print(1)")],
+    }
+    config = {
+        "name": "unit_random",
+        "seed": 17,
+        "sample_selection": "random",
+        "task_order": "randomized",
+        "datasets": ["hotpotqa", "mbpp"],
+        "methods": ["head_tail"],
+        "keep_ratios": [0.75, 0.5, 0.25],
+        "repeats": 2,
+        "warmups": 0,
+        "decoding": {"do_sample": False, "max_new_tokens": {"hotpotqa": 16, "mbpp": 32}},
+        "energy": {},
+    }
+
+    def run(out):
+        target = FakeTarget()
+        summary = run_experiment(
+            config,
+            samples,
+            out,
+            target,
+            compressor_factory=lambda m: IdentityCompressor(),
+            meter_factory=FakeMeter,
+            log=lambda _: None,
+        )
+        ids = [
+            json.loads(line)["run_id"]
+            for line in out.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        return summary, ids
+
+    out1 = tmp_path / "run1.jsonl"
+    summary1, ids1 = run(out1)
+    assert summary1["task_order"] == "randomized"
+    assert summary1["sample_selection"] == "random"
+    assert summary1["seed"] == 17
+    assert len(ids1) == 18  # 3 ratios x 3 samples x 2 repeats
+
+    out2 = tmp_path / "run2.jsonl"
+    summary2, ids2 = run(out2)
+    assert summary2["written_ok"] == 18
+    assert ids1 == ids2  # deterministic shuffle across fresh runs
+    assert ids1 != sorted(ids1)  # randomized order actually changed
+
+    # Resume after removing the tail: the full deterministic order is rebuilt
+    # before filtering, so appended rows continue exactly where the file ended.
+    lines = out1.read_text(encoding="utf-8").splitlines()
+    out1.write_text("\n".join(lines[:5]) + "\n", encoding="utf-8")
+    summary3, ids3 = run(out1)
+    assert summary3["skipped_existing"] == 5
+    assert summary3["written_ok"] == 13
+    assert ids3 == ids1
+    assert ids3[5:] == ids1[5:]
+
+
+def test_select_samples_and_processed_file_policy(tmp_path):
+    samples = [_sample(sample_id=f"s{i}") for i in range(6)]
+    assert [s.sample_id for s in select_samples(samples, 2, selection="first")] == ["s0", "s1"]
+    a = select_samples(samples, 3, selection="random", seed=42, dataset="hotpotqa")
+    b = select_samples(samples, 3, selection="random", seed=42, dataset="hotpotqa")
+    assert [s.sample_id for s in a] == [s.sample_id for s in b]
+    assert len(a) == 3 and len({s.sample_id for s in a}) == 3
+    assert [s.sample_id for s in a] == sorted(s.sample_id for s in a)
+    with pytest.raises(ValueError):
+        select_samples(samples, 2, selection="nope")
+    with pytest.raises(ValueError):
+        select_samples(samples, 10, selection="first")
+
+    # Random subset should draw from the largest pool, not a small exact prefix.
+    save_samples_jsonl(samples[:2], tmp_path / "hotpotqa_pilot2.jsonl")
+    save_samples_jsonl(samples, tmp_path / "hotpotqa_pilot6.jsonl")
+    path, selected = load_samples_for_dataset(
+        tmp_path, "hotpotqa", 2, selection="random", seed=42
+    )
+    assert path.name == "hotpotqa_pilot6.jsonl"
+    assert len(selected) == 2
+    assert {s.sample_id for s in selected}.issubset({s.sample_id for s in samples})
+    path_first, first = load_samples_for_dataset(tmp_path, "hotpotqa", 2, selection="first")
+    assert path_first.name == "hotpotqa_pilot2.jsonl"
+    assert [s.sample_id for s in first] == ["s0", "s1"]

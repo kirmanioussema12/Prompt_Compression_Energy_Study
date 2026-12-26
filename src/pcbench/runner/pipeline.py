@@ -84,8 +84,10 @@ def run_trial(
         "total_energy_cpu_j": None,
         "output_tokens": None,
         "finish_reason": None,
+        "hit_max_new_tokens": False,
         "decode_mode": None,
         "model_name": getattr(target, "model_name", getattr(target, "name", "")),
+        "max_cache_len": getattr(target, "max_cache_len", None),
         "max_new_tokens": int(max_new_tokens),
         "quality_metric": None,
         "quality_score": None,
@@ -154,6 +156,7 @@ def run_trial(
         row["target_energy_gpu_j"] = gen.target_energy_gpu_j
         row["output_tokens"] = int(gen.output_tokens)
         row["finish_reason"] = gen.finish_reason
+        row["hit_max_new_tokens"] = str(gen.finish_reason).strip().lower() == "length"
         row["decode_mode"] = gen.decode_mode
         row["model_name"] = gen.model_name or row["model_name"]
         row["peak_gpu_mem_mb"] = gen.peak_gpu_mem_mb

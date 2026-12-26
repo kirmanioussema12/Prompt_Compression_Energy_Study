@@ -5,6 +5,8 @@ target:
   dtype: float16
   device: cuda
   trust_remote_code: false
+  # StaticCache capacity for CUDA-graph decode (default 4096; override per
+  # experiment via target_max_cache_len in the experiment config or CLI flag).
 
 compressors:
   selective_context:

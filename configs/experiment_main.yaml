@@ -2,6 +2,18 @@
 name: main
 seed: 42
 samples_per_dataset: 100   # extend to 200 only if compute allows
+# If all available samples are used, first and random select the same set. If
+# compute forces a smaller subset, switch to random so the fixed subset is
+# seeded and shared by every method (recorded in summary JSON/included_samples.csv).
+sample_selection: first
+# Randomized within-method trial order is recommended for the main run to avoid
+# confounding condition/dataset with time or thermal drift. Method blocks remain
+# sequential because only one compressor is loaded at a time.
+task_order: randomized
+# Pilot100's longest GovReport prompt (~4050 tokens) + 1024 new tokens needs
+# more than the staged 4096-token static cache. 6144 costs ~25 MB extra KV on
+# this 0.5B target; anything longer still falls back to eager decoding.
+target_max_cache_len: 6144
 datasets: [hotpotqa, gsm8k, mbpp, govreport]
 methods: [identity, head_tail, bm25, selective_context, llmlingua, longllmlingua, llmlingua2]
 keep_ratios: [0.75, 0.50, 0.25]
@@ -9,11 +21,15 @@ repeats: 3
 warmups: 2
 decoding:
   do_sample: false
+  # Staged diagnostics showed finish_reason=length on gsm8k (105/166 trials
+  # truncated at 256) and govreport (35/166 at 512), so the main run uses larger
+  # generation budgets to reduce truncation bias. If prompt_tokens + max_new
+  # exceeds the 4096 static cache, hf_runner falls back to eager decoding.
   max_new_tokens:
     hotpotqa: 256
-    gsm8k: 256
+    gsm8k: 768
     mbpp: 512
-    govreport: 512
+    govreport: 1024
 batch_size: 1
 energy:
   gpu_backend: power_sampler

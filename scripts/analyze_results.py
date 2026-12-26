@@ -30,6 +30,13 @@ def main(argv=None) -> int:
     parser.add_argument("--experiment-id", default=None)
     parser.add_argument("--warmups", type=int, default=None)
     parser.add_argument("--methods", default=None, help="comma-separated methods to plot (default all)")
+    parser.add_argument(
+        "--bootstrap-samples",
+        type=int,
+        default=500,
+        help="bootstrap resamples for median 95%% CIs (0 disables; default 500)",
+    )
+    parser.add_argument("--bootstrap-seed", type=int, default=42)
     args = parser.parse_args(argv)
 
     sys.stdout.reconfigure(encoding="utf-8")
@@ -47,6 +54,8 @@ def main(argv=None) -> int:
         warmups=args.warmups,
         public_figures_dir=args.public_figures_dir,
         methods=methods,
+        bootstrap_samples=args.bootstrap_samples,
+        bootstrap_seed=args.bootstrap_seed,
     )
     print(json.dumps({k: v for k, v in manifest.items() if k != "figures"}, indent=2))
     figs = manifest["figures"]

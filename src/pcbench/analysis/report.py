@@ -13,8 +13,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from .aggregate import aggregate_paths, write_aggregates
+from .aggregate import aggregate_paths, truncation_overview, write_aggregates
 from .plots import METRICS, make_all_plots
+from .stats import bootstrap_median_ci_table, paired_wilcoxon_table
 
 
 def _fmt_float(value) -> str:
@@ -48,6 +49,8 @@ def build_hyperparameters(
     *,
     experiment_id: Optional[str] = None,
     warmups: Optional[int] = None,
+    bootstrap_samples: Optional[int] = None,
+    bootstrap_seed: Optional[int] = None,
 ) -> pd.DataFrame:
     """Return a tidy table of all benchmark hyperparameters and method settings."""
     rows: List[Dict[str, str]] = []
@@ -90,6 +93,19 @@ def build_hyperparameters(
         else "cuda_graph_static_cache (or eager fallback)"
     )
     add("Target model", "decode mode", str(decode_mode), "persistent StaticCache + CUDA graph replay")
+    cache_len = config.get(
+        "target_max_cache_len", target.get("max_cache_len", 4096)
+    )
+    if "max_cache_len" in raw.columns:
+        cache_vals = pd.to_numeric(raw["max_cache_len"], errors="coerce").dropna()
+        if len(cache_vals):
+            cache_len = int(cache_vals.iloc[0])
+    add(
+        "Target model",
+        "static cache max length",
+        str(cache_len),
+        "CUDA-graph StaticCache capacity; prompts longer than capacity fall back to eager decoding",
+    )
     power_limit = None
     if "power_limit" in raw.columns:
         vals = pd.to_numeric(raw["power_limit"], errors="coerce").dropna()
@@ -163,6 +179,18 @@ def build_hyperparameters(
         str(warmups if warmups is not None else config.get("warmups", 0)),
         "unmeasured target and per-compressor warm-up calls",
     )
+    add(
+        "Benchmark grid",
+        "sample selection",
+        str(config.get("sample_selection", "first") or "first"),
+        "first = legacy prefix; random = seeded common subset shared by all methods",
+    )
+    add(
+        "Benchmark grid",
+        "task order",
+        str(config.get("task_order", "sequential") or "sequential"),
+        "randomized shuffles trials within each method block deterministically using seed",
+    )
     add("Benchmark grid", "seed", str(config.get("seed", 42)))
     add(
         "Benchmark grid",
@@ -170,6 +198,31 @@ def build_hyperparameters(
         str(experiment_id or (raw["experiment_id"].iloc[0] if "experiment_id" in raw.columns and len(raw) else config.get("name", ""))),
     )
     add("Benchmark grid", "successful trial rows analysed", str(len(raw)))
+    if "hit_max_new_tokens" in raw.columns or "finish_reason" in raw.columns:
+        trunc = truncation_overview(raw)
+        by_ds = ", ".join(
+            f"{k}={v['truncated_pct']:.1f}% ({v['n_hit_max_new_tokens']}/{v['n_trials']})"
+            for k, v in trunc["by_dataset"].items()
+        )
+        add(
+            "Benchmark grid",
+            "output truncation (finish_reason=length)",
+            f"overall={trunc['truncated_pct']:.1f}% ({trunc['n_hit_max_new_tokens']}/{trunc['n_trials']}); {by_ds}",
+            "generation reached max_new_tokens; see truncation_diagnostics.csv for per-method/ratio detail",
+        )
+    if bootstrap_samples is not None and int(bootstrap_samples) > 0:
+        add(
+            "Analysis",
+            "bootstrap median CI",
+            f"{int(bootstrap_samples)} resamples, seed={bootstrap_seed if bootstrap_seed is not None else 42}",
+            "non-parametric percentile 95% CI on sample-level medians in bootstrap_ci.csv",
+        )
+    add(
+        "Analysis",
+        "paired tests",
+        "two-sided Wilcoxon signed-rank vs baseline zero saving/improvement/quality-change; BH FDR per dataset x metric",
+        "sample-level; low n per dataset means exploratory evidence only; see paired_wilcoxon.csv",
+    )
     if "status" in raw.columns:
         add(
             "Benchmark grid",
@@ -320,6 +373,8 @@ def generate_report(
     warmups: Optional[int] = None,
     public_figures_dir=None,
     methods: Optional[Sequence[str]] = None,
+    bootstrap_samples: int = 500,
+    bootstrap_seed: int = 42,
 ) -> Dict:
     """Run aggregation, write CSVs/hyperparameters/figures, return manifest."""
     out_dir = Path(out_dir)
@@ -333,10 +388,25 @@ def generate_report(
     raw = aggregates["raw"]
 
     csv_paths = write_aggregates(aggregates, out_dir)
+    bootstrap = bootstrap_median_ci_table(
+        aggregates["sample"],
+        n_boot=int(bootstrap_samples),
+        seed=int(bootstrap_seed),
+    )
+    paired = paired_wilcoxon_table(aggregates["sample"])
+    bootstrap_path = out_dir / "bootstrap_ci.csv"
+    paired_path = out_dir / "paired_wilcoxon.csv"
+    bootstrap.to_csv(bootstrap_path, index=False)
+    paired.to_csv(paired_path, index=False)
     layer_paths = {
         "by_dataset_csv": str(out_dir / "summary_by_dataset.csv"),
         "overall_csv": str(out_dir / "summary_overall.csv"),
         "sample_level_csv": str(out_dir / "sample_level.csv"),
+        "macro_csv": str(out_dir / "summary_macro.csv"),
+        "truncation_csv": str(out_dir / "truncation_diagnostics.csv"),
+        "samples_csv": str(out_dir / "included_samples.csv"),
+        "bootstrap_ci_csv": str(bootstrap_path),
+        "paired_wilcoxon_csv": str(paired_path),
     }
     hyper = build_hyperparameters(
         config,
@@ -345,6 +415,8 @@ def generate_report(
         raw,
         experiment_id=experiment_id,
         warmups=warmups,
+        bootstrap_samples=int(bootstrap_samples),
+        bootstrap_seed=int(bootstrap_seed),
     )
     hyper_paths = write_hyperparameters(hyper, out_dir)
     figures_dir = out_dir / "figures"
@@ -371,6 +443,11 @@ def generate_report(
             shutil.copytree(by_method_src, by_method_dst, dirs_exist_ok=True)
             public_paths.append(str(by_method_dst))
 
+    samples_df = aggregates["samples"]
+    count_by_dataset = {}
+    if len(samples_df) and "dataset" in samples_df.columns:
+        counts = samples_df.groupby("dataset")["sample_id"].nunique().sort_index()
+        count_by_dataset = {str(k): int(v) for k, v in counts.items()}
     manifest = {
         "run_paths": [str(p) for p in run_paths],
         "out_dir": str(out_dir),
@@ -385,6 +462,23 @@ def generate_report(
         "figures_dir": str(figures_dir),
         "public_figures": public_paths,
         "overall_summary_rows": int(len(overall)),
+        "macro_summary_rows": int(len(aggregates["macro"])),
+        "truncation_diagnostics_rows": int(len(aggregates["truncation"])),
+        "sample_manifest": {
+            "rows": int(len(samples_df)),
+            "unique_samples_by_dataset": count_by_dataset,
+            "csv": str(out_dir / "included_samples.csv"),
+        },
+        "sample_selection": str(config.get("sample_selection", "first") or "first"),
+        "task_order": str(config.get("task_order", "sequential") or "sequential"),
+        "analysis_settings": {
+            "bootstrap_samples": int(bootstrap_samples),
+            "bootstrap_seed": int(bootstrap_seed),
+            "bootstrap_confidence": 0.95,
+            "macro_summary": "mean and median of per-dataset median values (equal dataset weight)",
+            "paired_test": "two-sided Wilcoxon signed-rank against baseline zero saving/improvement/quality change; BH FDR within dataset x metric",
+        },
+        "truncation": truncation_overview(raw),
     }
     manifest_path = out_dir / "analysis_manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

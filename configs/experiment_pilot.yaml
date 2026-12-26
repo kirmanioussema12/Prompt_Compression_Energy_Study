@@ -2,6 +2,12 @@
 name: pilot
 seed: 42
 samples_per_dataset: 30
+# Sample subset policy: first (legacy prefix) or random (seeded common subset
+# shared by every method; recommended when using fewer than all available samples).
+sample_selection: first
+# Trial order within each method block: sequential or randomized (seeded shuffle;
+# spreads thermal/time drift across conditions, datasets, samples and repeats).
+task_order: sequential
 datasets: [hotpotqa, gsm8k, mbpp, govreport]
 methods: [identity, head_tail, bm25, selective_context, llmlingua, longllmlingua, llmlingua2]
 keep_ratios: [0.75, 0.50, 0.25]   # target fraction of context tokens kept

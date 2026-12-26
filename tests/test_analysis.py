@@ -10,11 +10,17 @@ import pytest
 from pcbench.analysis.aggregate import (
     aggregate_paths,
     build_sample_level,
+    build_truncation_diagnostics,
     load_results,
+    summarize_macro,
     write_aggregates,
 )
 from pcbench.analysis.plots import METRICS, plot_metric_by_method, plot_metric_overview
 from pcbench.analysis.report import build_hyperparameters, generate_report, write_hyperparameters
+from pcbench.analysis.stats import (
+    bootstrap_median_ci_table,
+    paired_wilcoxon_table,
+)
 
 
 def _row(
@@ -30,6 +36,8 @@ def _row(
     target_energy=10.0,
     e2e=2.0,
     actual_ratio=1.0,
+    finish_reason="eos",
+    max_new_tokens=256,
 ):
     return {
         "experiment_id": "toy",
@@ -47,6 +55,8 @@ def _row(
         "prompt_tokens_original": 110,
         "prompt_tokens_compressed": 100 * actual_ratio + 10,
         "output_tokens": 5,
+        "finish_reason": finish_reason,
+        "max_new_tokens": max_new_tokens,
         "compression_latency_s": comp_latency,
         "compression_energy_gpu_j": comp_energy,
         "prefill_latency_s": 0.5,
@@ -234,8 +244,123 @@ def test_hyperparameters_and_report(tmp_path):
         methods_config={},
         experiment_id="toy",
         warmups=1,
+        bootstrap_samples=50,
+        bootstrap_seed=7,
     )
     assert manifest["rows_ok"] == 2
     assert (tmp_path / "out" / "summary_overall.csv").exists()
+    assert (tmp_path / "out" / "summary_macro.csv").exists()
+    assert (tmp_path / "out" / "truncation_diagnostics.csv").exists()
+    assert (tmp_path / "out" / "included_samples.csv").exists()
+    assert (tmp_path / "out" / "bootstrap_ci.csv").exists()
+    assert (tmp_path / "out" / "paired_wilcoxon.csv").exists()
+    assert manifest["analysis_settings"]["bootstrap_samples"] == 50
+    assert manifest["analysis_settings"]["bootstrap_seed"] == 7
+    assert manifest["truncation"]["n_trials"] == 2
+    assert manifest["sample_manifest"]["unique_samples_by_dataset"] == {"hotpotqa": 1}
+    assert manifest["sample_selection"] == "first"
+    assert manifest["task_order"] == "sequential"
     assert len(manifest["figures"]["overview"]) > 0
     assert len(manifest["figures"]["by_method"]) > 0
+
+
+def test_truncation_macro_and_sample_manifest(tmp_path):
+    rows = [
+        _row(dataset="hotpotqa", sample_id="h1", quality=1.0, target_energy=10.0, finish_reason="length"),
+        _row(dataset="hotpotqa", sample_id="h1", method="bm25", ratio=0.5, quality=0.5,
+             comp_energy=0.5, target_energy=6.0, actual_ratio=0.5),
+        _row(dataset="mbpp", sample_id="m1", quality=1.0, target_energy=20.0),
+        _row(dataset="mbpp", sample_id="m1", method="bm25", ratio=0.5, quality=1.0,
+             comp_energy=0.5, target_energy=16.0, actual_ratio=0.5),
+    ]
+    path = tmp_path / "diag.jsonl"
+    with path.open("w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r) + "\n")
+    agg = aggregate_paths(path)
+    trunc = agg["truncation"]
+    assert {"dataset", "method", "condition", "n_trials", "n_hit_max_new_tokens",
+            "truncated_pct", "finish_reason_counts"}.issubset(trunc.columns)
+    base = trunc[(trunc.dataset == "hotpotqa") & (trunc.method == "identity")].iloc[0]
+    assert base["n_trials"] == 1 and base["n_hit_max_new_tokens"] == 1
+    assert base["truncated_pct"] == pytest.approx(100.0)
+    assert base["finish_reason_counts"] == "length=1"
+    bm = trunc[(trunc.dataset == "mbpp") & (trunc.method == "bm25")].iloc[0]
+    assert bm["n_hit_max_new_tokens"] == 0 and bm["truncated_pct"] == 0.0
+
+    manifest = agg["samples"]
+    assert len(manifest) == 2
+    h1 = manifest[manifest.sample_id == "h1"].iloc[0]
+    assert h1["n_methods"] == 2 and h1["n_trials"] == 2
+    assert h1["methods"] == "bm25; identity"
+
+    macro = summarize_macro(agg["summary"])
+    row = macro[(macro.method == "bm25") & (macro.metric == "energy_saving_pct")].iloc[0]
+    # per-dataset medians: hotpotqa 35% ((10 - 6.5)/10), mbpp 17.5% ((20 - 16.5)/20)
+    assert row["n_datasets"] == 2
+    assert row["macro_mean_of_dataset_medians"] == pytest.approx((35.0 + 17.5) / 2.0)
+    assert row["macro_median_of_dataset_medians"] == pytest.approx((35.0 + 17.5) / 2.0)
+
+    # direct helper also handles legacy rows without finish_reason as not truncated
+    truncated_only = build_truncation_diagnostics(agg["raw"])
+    assert truncated_only["n_trials"].sum() == 4
+
+
+def test_bootstrap_ci_and_paired_wilcoxon_outputs(tmp_path):
+    rows = []
+    for i in range(4):
+        sid = f"h{i}"
+        rows.append(_row(dataset="hotpotqa", sample_id=sid, quality=1.0, target_energy=10.0))
+        rows.append(
+            _row(
+                dataset="hotpotqa", sample_id=sid, method="bm25", ratio=0.5,
+                quality=1.0, comp_energy=1.0, target_energy=4.0, actual_ratio=0.5,
+            )
+        )
+    rows.append(_row(dataset="mbpp", sample_id="m1", quality=1.0, target_energy=20.0))
+    rows.append(
+        _row(
+            dataset="mbpp", sample_id="m1", method="bm25", ratio=0.5,
+            quality=1.0, comp_energy=1.0, target_energy=15.0, actual_ratio=0.5,
+        )
+    )
+    path = tmp_path / "stats.jsonl"
+    with path.open("w", encoding="utf-8") as fh:
+        for r in rows:
+            fh.write(json.dumps(r) + "\n")
+    agg = aggregate_paths(path)
+    sample = agg["sample"]
+
+    boot = bootstrap_median_ci_table(
+        sample, metrics=["energy_saving_pct"], n_boot=100, seed=123
+    )
+    assert {"dataset", "method", "condition", "metric", "n", "median",
+            "ci_low", "ci_high", "n_boot", "alpha"}.issubset(boot.columns)
+    h = boot[(boot.dataset == "hotpotqa") & (boot.method == "bm25")].iloc[0]
+    assert h["n"] == 4 and h["median"] == pytest.approx(50.0)
+    assert h["ci_low"] <= h["median"] <= h["ci_high"]
+    all_row = boot[(boot.dataset == "ALL") & (boot.method == "bm25")].iloc[0]
+    assert all_row["n"] == 5
+    # deterministic with same seed
+    boot2 = bootstrap_median_ci_table(
+        sample, metrics=["energy_saving_pct"], n_boot=100, seed=123
+    )
+    assert boot.equals(boot2)
+    # n_boot=0 returns an empty table with the expected header
+    empty = bootstrap_median_ci_table(sample, metrics=["energy_saving_pct"], n_boot=0)
+    assert empty.empty and "ci_low" in empty.columns
+
+    paired = paired_wilcoxon_table(sample)
+    assert {"dataset", "method", "condition", "metric", "n", "median_diff",
+            "p_value", "q_value_bh", "significant_fdr_0.05"}.issubset(paired.columns)
+    assert "identity" not in set(paired["method"])
+    row = paired[
+        (paired.dataset == "hotpotqa")
+        & (paired.method == "bm25")
+        & (paired.metric == "energy_saving_pct")
+    ].iloc[0]
+    assert row["n"] == 4 and row["n_nonzero"] == 4
+    assert row["median_diff"] == pytest.approx(50.0)
+    assert 0.0 <= row["p_value"] <= 1.0
+    assert row["p_value"] <= row["q_value_bh"] <= 1.0
+    assert bool(row["significant_fdr_0.05"]) is False

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 import time
 from pathlib import Path
@@ -18,24 +19,78 @@ def _split_csv(value: str):
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
-def load_samples_for_dataset(processed_dir, dataset: str, n_samples: int):
+def select_samples(samples, n_samples: int, *, selection: str = "first", seed: int = 42, dataset: str = ""):
+    """Select a deterministic subset of samples.
+
+    ``first`` keeps the legacy prefix behaviour. ``random`` samples a fixed
+    seeded subset (same IDs for every method in a run) and restores original
+    order so reproducibility does not depend on dict/set iteration.
+    """
+    selection = str(selection).strip().lower()
+    if selection not in {"first", "random"}:
+        raise ValueError("selection must be 'first' or 'random'")
+    if n_samples < 0:
+        raise ValueError("n_samples must be >= 0")
+    if n_samples > len(samples):
+        raise ValueError(f"need {n_samples} samples, only {len(samples)} available")
+    if selection == "first" or n_samples == len(samples):
+        return list(samples[:n_samples])
+    rng = random.Random(f"{int(seed)}:{dataset}:samples")
+    indices = sorted(rng.sample(range(len(samples)), int(n_samples)))
+    return [samples[i] for i in indices]
+
+
+def load_samples_for_dataset(
+    processed_dir,
+    dataset: str,
+    n_samples: int,
+    *,
+    selection: str = "first",
+    seed: int = 42,
+):
     processed_dir = Path(processed_dir)
-    exact = processed_dir / f"{dataset}_pilot{n_samples}.jsonl"
-    if exact.exists():
-        return exact, load_samples_jsonl(exact)
+    selection = str(selection).strip().lower()
+    if selection not in {"first", "random"}:
+        raise ValueError("selection must be 'first' or 'random'")
     candidates = sorted(processed_dir.glob(f"{dataset}_pilot*.jsonl"))
     if not candidates:
         raise FileNotFoundError(
             f"no processed JSONL for {dataset!r} in {processed_dir}; "
             "run scripts/build_pilot_sets.py first"
         )
-    for path in candidates:
-        samples = load_samples_jsonl(path)
-        if len(samples) >= n_samples:
-            return path, samples[:n_samples]
+    if selection == "first":
+        exact = processed_dir / f"{dataset}_pilot{n_samples}.jsonl"
+        if exact.exists():
+            samples = load_samples_jsonl(exact)
+            if len(samples) < n_samples:
+                raise ValueError(
+                    f"not enough samples for {dataset!r}: need {n_samples}, "
+                    f"found {len(samples)} in {exact.name}"
+                )
+            return exact, select_samples(
+                samples, n_samples, selection=selection, seed=seed, dataset=dataset
+            )
+        for path in candidates:
+            samples = load_samples_jsonl(path)
+            if len(samples) >= n_samples:
+                return path, select_samples(
+                    samples, n_samples, selection=selection, seed=seed, dataset=dataset
+                )
+    else:
+        # For seeded random selection use the largest available pool, so the
+        # subset is drawn from all processed samples rather than a tiny exact
+        # prefix file. Ties break deterministically by filename.
+        loaded = [(path, load_samples_jsonl(path)) for path in candidates]
+        eligible = [(path, samples) for path, samples in loaded if len(samples) >= n_samples]
+        if eligible:
+            eligible.sort(key=lambda item: (-len(item[1]), item[0].name))
+            path, samples = eligible[0]
+            return path, select_samples(
+                samples, n_samples, selection=selection, seed=seed, dataset=dataset
+            )
     raise ValueError(
         f"not enough samples for {dataset!r}: need {n_samples}, "
-        f"found files {[p.name for p in candidates]}"
+        f"found files {[(p.name, len(load_samples_jsonl(p))) for p in candidates]}"
     )
 
 
@@ -58,7 +113,18 @@ def cmd_run(args) -> int:
     if args.warmups is not None:
         config["warmups"] = int(args.warmups)
     seed = args.seed if args.seed is not None else int(config.get("seed", 42))
+    sample_selection = args.sample_selection or str(config.get("sample_selection", "first"))
+    sample_selection = sample_selection.strip().lower()
+    task_order = args.task_order or str(config.get("task_order", "sequential"))
+    task_order = task_order.strip().lower()
+    if sample_selection not in {"first", "random"}:
+        raise ValueError("sample_selection must be 'first' or 'random'")
+    if task_order not in {"sequential", "randomized"}:
+        raise ValueError("task_order must be 'sequential' or 'randomized'")
     config["name"] = exp_name
+    config["seed"] = seed
+    config["sample_selection"] = sample_selection
+    config["task_order"] = task_order
     seed_everything(seed)
 
     n_samples = int(config.get("samples_per_dataset", 30))
@@ -66,9 +132,21 @@ def cmd_run(args) -> int:
     samples_by_dataset = {}
     sources = {}
     for ds in datasets:
-        path, samples = load_samples_for_dataset(args.processed_dir, ds, n_samples)
+        path, samples = load_samples_for_dataset(
+            args.processed_dir,
+            ds,
+            n_samples,
+            selection=sample_selection,
+            seed=seed,
+        )
         samples_by_dataset[ds] = samples
-        sources[ds] = {"path": str(path), "n": len(samples)}
+        sources[ds] = {
+            "path": str(path),
+            "n": len(samples),
+            "selection": sample_selection,
+            "selection_seed": seed,
+            "sample_ids": [s.sample_id for s in samples],
+        }
 
     conditions = build_conditions(config["methods"], config.get("keep_ratios", []))
     repeats = int(config.get("repeats", 1))
@@ -86,6 +164,10 @@ def cmd_run(args) -> int:
         f"  methods: {config['methods']} | keep_ratios: {config.get('keep_ratios')} | "
         f"conditions: {len(conditions)} | repeats: {repeats}"
     )
+    print(
+        f"  sample_selection: {sample_selection} (seed={seed}) | "
+        f"task_order: {task_order}"
+    )
     print(f"  planned trials: {trial_count} | output: {args.out}")
     if args.dry_run:
         print("  dry run only; no models loaded.")
@@ -101,13 +183,24 @@ def cmd_run(args) -> int:
     from pcbench.models.gpu_utils import memory_summary
 
     tcfg = models_config.get("target", {})
+    max_cache_len = int(
+        args.max_cache_len
+        if getattr(args, "max_cache_len", None) is not None
+        else config.get(
+            "target_max_cache_len", tcfg.get("max_cache_len", 4096)
+        )
+    )
     t0 = time.perf_counter()
-    print(f"loading target {tcfg.get('name')} ({tcfg.get('dtype', 'float16')}, {tcfg.get('device', 'cuda')}) ...")
+    print(
+        f"loading target {tcfg.get('name')} ({tcfg.get('dtype', 'float16')}, "
+        f"{tcfg.get('device', 'cuda')}, max_cache_len={max_cache_len}) ..."
+    )
     target = HuggingFaceCausalLM(
         tcfg.get("name", "Qwen/Qwen2.5-0.5B-Instruct"),
         device=tcfg.get("device", "cuda"),
         dtype=tcfg.get("dtype", "float16"),
         trust_remote_code=bool(tcfg.get("trust_remote_code", False)),
+        max_cache_len=max_cache_len,
     )
     mem = memory_summary(tcfg.get("device", "cuda"))
     print(
@@ -133,6 +226,20 @@ def cmd_run(args) -> int:
         compressor_factory=factory,
         resume=not args.no_resume,
     )
+    summary["sources"] = sources
+    summary["effective_config"] = {
+        "name": exp_name,
+        "seed": seed,
+        "sample_selection": sample_selection,
+        "task_order": task_order,
+        "samples_per_dataset": n_samples,
+        "datasets": datasets,
+        "methods": list(config["methods"]),
+        "keep_ratios": list(config.get("keep_ratios", [])),
+        "repeats": repeats,
+        "warmups": int(config.get("warmups", 0)),
+        "target_max_cache_len": max_cache_len,
+    }
     summary_path = out_path.with_suffix(out_path.suffix + ".summary.json")
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"summary saved: {summary_path}")
@@ -156,6 +263,24 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--repeats", type=int, default=None)
     run.add_argument("--warmups", type=int, default=None)
     run.add_argument("--seed", type=int, default=None)
+    run.add_argument(
+        "--max-cache-len",
+        type=int,
+        default=None,
+        help="override target StaticCache capacity for CUDA-graph decode (default config/models: 4096)",
+    )
+    run.add_argument(
+        "--sample-selection",
+        choices=["first", "random"],
+        default=None,
+        help="sample subset policy: legacy prefix (first) or seeded random subset",
+    )
+    run.add_argument(
+        "--task-order",
+        choices=["sequential", "randomized"],
+        default=None,
+        help="trial order within each method block: sequential or seeded random shuffle",
+    )
     run.add_argument("--no-resume", action="store_true")
     run.add_argument("--dry-run", action="store_true")
     run.set_defaults(func=cmd_run)

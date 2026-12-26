@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
+import sys
 import time
 from pathlib import Path
 
@@ -56,10 +57,24 @@ def main() -> int:
     parser.add_argument("--out-dir", default="data/processed")
     parser.add_argument("--samples", type=int, default=30)
     parser.add_argument("--seed", type=int, default=None, help="override seed from config")
+    parser.add_argument(
+        "--govreport-min-tokens",
+        type=int,
+        default=None,
+        help="override GovReport min report-token filter (default from config; 1000)",
+    )
+    parser.add_argument(
+        "--govreport-max-tokens",
+        type=int,
+        default=None,
+        help="override GovReport max report-token filter (default from config; 3000)",
+    )
     parser.add_argument("--tokenizer", default="Qwen/Qwen2.5-0.5B-Instruct")
     parser.add_argument("--preview", type=int, default=2)
     parser.add_argument("--stats-out", default="experiments/results/step3_dataset_stats.json")
     args = parser.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     from transformers import AutoTokenizer
 
@@ -100,13 +115,23 @@ def main() -> int:
             )
         elif key == "govreport":
             ds = _load_parquet(raw_dir / f"{key}__{c['split']}.parquet")
+            min_tokens = (
+                int(args.govreport_min_tokens)
+                if args.govreport_min_tokens is not None
+                else int(c.get("min_tokens", 1000))
+            )
+            max_tokens = (
+                int(args.govreport_max_tokens)
+                if args.govreport_max_tokens is not None
+                else int(c.get("max_tokens", 3000))
+            )
             samples = build_govreport_samples(
                 ds,
                 count_tokens,
                 n_samples=n,
                 seed=seed,
-                min_tokens=int(c.get("min_tokens", 1000)),
-                max_tokens=int(c.get("max_tokens", 3000)),
+                min_tokens=min_tokens,
+                max_tokens=max_tokens,
             )
         else:
             raise ValueError(f"unknown dataset key {key!r}")
@@ -148,6 +173,7 @@ def main() -> int:
         }
         if key == "govreport":
             stats["scanned_rows"] = samples[-1].metadata["scanned_before_match"]
+            stats["token_filter"] = {"min": min_tokens, "max": max_tokens}
         all_stats[key] = stats
         print(
             f"  saved {out_path} | prompt tokens median "

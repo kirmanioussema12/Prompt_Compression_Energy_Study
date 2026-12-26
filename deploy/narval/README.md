@@ -11,8 +11,11 @@ RTX 2050 laptop to **Narval** (NVIDIA A100, Linux, SLURM).
 
 > **Local experiment status:** the staged RTX 2050 run is **finished and
 > analysed** — 640/640 fast-method rows `status=ok`, 0 errors, plus 24 reduced
-> LongLLMLingua rows extracted from Step 10 (664 rows total). The bundle below
-> contains the final raw runs, both analyses, and refreshed public figures.
+> LongLLMLingua rows extracted from Step 10 (664 rows total). After the
+> pre-Narval hardening on `main`, the old staged state is preserved on branch
+> `experiment/rtx2050-staged-pilot-v1` (commit `dcd1590`). The bundle below
+> contains the final raw runs, enhanced analysis tables/figures, and
+> **pilot100 processed datasets** ready for the 22,800-trial main grid.
 
 ## What is in the transfer bundle
 
@@ -25,14 +28,19 @@ C:\Users\MSI\Desktop\Experiments\pcbench_narval_bundle_20261226.tar.gz
 It contains the execution snapshot under `Prompt_Compression_Energy_Study/`:
 
 - source (`src/`), configs, scripts, tests, deploy scripts, README
-- `data/processed/` (all four processed pilot datasets)
-- `experiments/runs/` JSONL + summary files, including:
+- `data/processed/` — all four `*_pilot30.jsonl` processing sets plus the new
+  `*_pilot100.jsonl` main sets (GovReport pilot100 uses the 1000–4000
+  report-token filter to obtain 100 documents; the other three are the
+  deterministic prefix of pilot30)
+- `experiments/runs/` JSONL + summary files, including the local main-config
+  smoke trial (`smoke_enhanced_main_20261226.jsonl`, validates 6144 cache), and:
   - `step12_staged_fast_5samples_2repeats.jsonl` — **640/640 ok rows** + summary
   - `step12_long_reduced_from_step10.jsonl` — 24 reduced LongLLMLingua rows
   - `step10_pilot_reduced_2perdataset.jsonl` + summary
   - earlier validation run JSONLs and summaries
-- `experiments/results/` — derived CSVs/manifests/figures (`staged_pilot/` and
-  `pilot_reduced/`)
+- `experiments/results/` — derived CSVs/manifests/figures (`staged_pilot/`,
+  including macro summary, truncation diagnostics, sample manifest, bootstrap
+  CIs and paired Wilcoxon tables; and `pilot_reduced/`)
 - `docs/figures/` — committed public matplotlib figure set and hyperparameter
   table (98 files, regenerated from the 664-trial staged analysis)
 
@@ -158,7 +166,7 @@ LongLLMLingua is intentionally **not** rerun here: its reduced 2 samples/dataset
 × 1 repeat set (24 rows) is already in
 `experiments/runs/step12_long_reduced_from_step10.jsonl`.
 
-## 7. Regenerate summaries and figures
+## 7. Regenerate staged summaries and figures
 
 The staged analysis is already included in `experiments/results/staged_pilot/`
 and `docs/figures/`. To regenerate it on Narval (for example after any A100
@@ -169,15 +177,58 @@ sbatch --account=def-XXXX deploy/narval/analyze_staged.sh
 ```
 
 This combines the 640 fast rows with the 24 reduced LongLLMLingua rows (664
-total), writes `experiments/results/staged_pilot/`, and refreshes
-`docs/figures/`.
+total), writes `experiments/results/staged_pilot/` (including macro summary,
+truncation diagnostics, sample manifest, bootstrap CI and paired-test tables),
+and refreshes `docs/figures/`.
 
-## 8. Bring results back to Windows
+## 8. Run the full main-scale grid on A100 (pilot100)
+
+The main config is ready locally and in the bundle:
+`data/processed/*_pilot100.jsonl` (100 samples per dataset),
+`configs/experiment_main.yaml` (all 7 methods, 3 ratios, 3 repeats,
+2 warmups, seed 42, randomized within-method order, GSM8K max new tokens 768,
+GovReport max new tokens 1024, static cache 6144). The starter main config
+raises generation budgets because staged diagnostics found
+`finish_reason=length` in 140/664 trials (GSM8K 105/166 at cap 256; GovReport
+35/166 at cap 512). Total grid: **19 conditions × 4 datasets × 100 samples ×
+3 repeats = 22,800 trials**.
+
+```bash
+sbatch --account=def-XXXX deploy/narval/run_main.sh
+squeue -u $USER
+```
+
+The script checks CUDA, runs the CLI to
+`experiments/runs/main_pilot100_full_grid.jsonl` (flushed after every row), and
+prints row/error/truncation counts. The SLURM limit is 12 h in the template;
+if the job hits the walltime limit or reports incomplete/error trials,
+**resubmit the same script** — completed `status="ok"` rows are skipped
+deterministically, including with randomized task order. Adjust `--time` to
+the partition maximum if different; check `sinfo`.
+
+After the job prints `[main] SUCCESS`, analyze the main run:
+
+```bash
+sbatch --account=def-XXXX deploy/narval/analyze_main.sh
+```
+
+`analyze_main.sh` writes `experiments/results/main_pilot100/` (summaries,
+macro table, truncation diagnostics, sample manifest, bootstrap CI, paired
+Wilcoxon tests, hyperparameter table, 96 figures) and copies the public figure
+set to `docs/figures/` (override with `OUT_DIR=...` /
+`PUBLIC_FIGURES_DIR=...` if you want a separate copy). Inspect
+`truncation_diagnostics.csv` and the manifest truncation block first; if
+GSM8K/GovReport still truncate heavily, increase the budgets in
+`configs/experiment_main.yaml` (and cache length if needed) before treating
+the run as final.
+
+## 9. Bring results back to Windows
 
 From PowerShell on the laptop (adjust paths if desired):
 
 ```powershell
 scp -r computecanada:/scratch/kirmani/Prompt_Compression_Energy_Study/experiments/results/staged_pilot "C:\Users\MSI\Desktop\Experiments\Prompt_Compression_Energy_Study\experiments\results\"
+scp -r computecanada:/scratch/kirmani/Prompt_Compression_Energy_Study/experiments/results/main_pilot100 "C:\Users\MSI\Desktop\Experiments\Prompt_Compression_Energy_Study\experiments\results\"
 scp -r computecanada:/scratch/kirmani/Prompt_Compression_Energy_Study/docs/figures "C:\Users\MSI\Desktop\Experiments\Prompt_Compression_Energy_Study\docs\"
 ```
 
@@ -197,5 +248,10 @@ public figures are committed.
   short GPU job).
 - `/scratch` is not backed up and is purged after 60 days of inactivity; copy
   final results off Narval or to `/project`.
-- The full main-scale Step 12/13 run (100–200 examples per dataset) remains
-  pending on Narval; the current processed sets contain 30 samples/dataset.
+- The main run uses 100 examples/dataset (`*_pilot100.jsonl`), not the staged
+  5-sample fast / 2-sample LongLLMLingua subset. Do not pool staged and main
+  results: they differ in sample count, generation budgets, cache length and
+  (for GovReport) token filter.
+- `deploy/narval/` scripts assume the project root is the working directory
+  and the Linux `.venv` exists there. SLURM account `def-XXXX` and
+  `gres=gpu:a100:1` are placeholders to verify on the login node.
