@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create the portable Narval transfer archive (without .venv/.git/raw data)."""
+"""Create the portable Narval transfer archive (with finished results, without .venv/.git/raw data)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ INCLUDE_DIRS = [
     "tests",
     "data/processed",
     "experiments/runs",
+    "experiments/results",
+    "docs/figures",
 ]
 EXCLUDE_DIR_NAMES = {
     ".venv",
@@ -99,6 +101,10 @@ def build(out_path: Path, *, root_name: str = "Prompt_Compression_Energy_Study")
         "data/processed/hotpotqa_pilot30.jsonl",
         "experiments/runs/step12_staged_fast_5samples_2repeats.jsonl",
         "experiments/runs/step12_long_reduced_from_step10.jsonl",
+        "experiments/results/staged_pilot/summary_overall.csv",
+        "experiments/results/staged_pilot/analysis_manifest.json",
+        "docs/figures/hyperparameters_table.png",
+        "docs/figures/overview_energy_saving_pct.png",
     }
     missing = sorted(required - set(files_added))
     if missing:

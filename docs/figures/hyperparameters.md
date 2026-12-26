@@ -9,14 +9,14 @@
 | Target model | decode mode | cuda_graph_static_cache | persistent StaticCache + CUDA graph replay |
 | Energy meter | backend | GPU: power_sampler @ 50 Hz trapezoid integration; power_limit=enforced GPU limit (45 W) W; implausible samples rejected; CPU energy unavailable on Windows |  |
 | Benchmark grid | datasets | hotpotqa, gsm8k, mbpp, govreport |  |
-| Benchmark grid | samples per dataset (actual) | govreport=2, gsm8k=2, hotpotqa=2, mbpp=2 | unique samples present across all rows; see 'sampling by method' for staged counts |
+| Benchmark grid | samples per dataset (actual) | govreport=5, gsm8k=5, hotpotqa=5, mbpp=5 | unique samples present across all rows; see 'sampling by method' for staged counts |
 | Benchmark grid | compression ratio grid | 0.75, 0.5, 0.25 | fraction of original context tokens kept (lower = stronger compression); query always preserved verbatim |
-| Benchmark grid | repeats (actual max + 1) | 1 | per sample × dataset × condition |
-| Benchmark grid | sampling by method (actual) | identity: 2 samples/dataset × 1 repeat(s); head_tail: 2 samples/dataset × 1 repeat(s); bm25: 2 samples/dataset × 1 repeat(s); selective_context: 2 samples/dataset × 1 repeat(s); llmlingua2: 2 samples/dataset × 1 repeat(s); llmlingua: 2 samples/dataset × 1 repeat(s); longllmlingua: 2 samples/dataset × 1 repeat(s) | mixed counts indicate a staged run with expensive methods kept at a reduced sample count |
-| Benchmark grid | warmups | 1 | unmeasured target and per-compressor warm-up calls |
+| Benchmark grid | repeats (actual max + 1) | 2 | per sample × dataset × condition |
+| Benchmark grid | sampling by method (actual) | identity: 5 samples/dataset × 2 repeat(s); head_tail: 5 samples/dataset × 2 repeat(s); bm25: 5 samples/dataset × 2 repeat(s); selective_context: 5 samples/dataset × 2 repeat(s); llmlingua2: 5 samples/dataset × 2 repeat(s); llmlingua: 5 samples/dataset × 2 repeat(s); longllmlingua: 2 samples/dataset × 1 repeat(s) | mixed counts indicate a staged run with expensive methods kept at a reduced sample count |
+| Benchmark grid | warmups | 2 | unmeasured target and per-compressor warm-up calls |
 | Benchmark grid | seed | 42 |  |
-| Benchmark grid | experiment id | step10_pilot_reduced |  |
-| Benchmark grid | successful trial rows analysed | 152 |  |
+| Benchmark grid | experiment id | step12_staged_pilot |  |
+| Benchmark grid | successful trial rows analysed | 664 |  |
 | Benchmark grid | failed rows | excluded from analysis | status != 'ok' rows stay in raw JSONL but are dropped by load_results |
 | Method: identity | hyperparameters | none — uncompressed baseline at compression ratio = 1.0 | reference for retention/savings/improvement |
 | Method: head_tail | hyperparameters | keep first and last compression_ratio/2 of target-tokenizer context tokens | rule baseline; middle dropped; query preserved; compression_ratio = fraction of context kept |

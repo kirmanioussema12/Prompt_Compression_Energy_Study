@@ -3,11 +3,16 @@
 This directory prepares the `pcbench` project for migration from the Windows
 RTX 2050 laptop to **Narval** (NVIDIA A100, Linux, SLURM).
 
-> **Current access status (checked 2026-12-26):** Narval is unreachable by
-> design until **2027-01-05** because of the Alliance *External network shutdown*
+> **Access status (checked 2026-12-26):** Narval is unreachable by design until
+> **2027-01-05** because of the Alliance *External network shutdown*
 > (2026-12-23 to 2027-01-05). CCDB is also in a holiday shutdown. The local SSH
 > setup is ready (`Host computecanada`, user `kirmani`), so the first connection
 > test should be done after Narval reopens.
+
+> **Local experiment status:** the staged RTX 2050 run is **finished and
+> analysed** — 640/640 fast-method rows `status=ok`, 0 errors, plus 24 reduced
+> LongLLMLingua rows extracted from Step 10 (664 rows total). The bundle below
+> contains the final raw runs, both analyses, and refreshed public figures.
 
 ## What is in the transfer bundle
 
@@ -22,13 +27,18 @@ It contains the execution snapshot under `Prompt_Compression_Energy_Study/`:
 - source (`src/`), configs, scripts, tests, deploy scripts, README
 - `data/processed/` (all four processed pilot datasets)
 - `experiments/runs/` JSONL + summary files, including:
-  - `step12_staged_fast_5samples_2repeats.jsonl` — paused at **436/640** ok rows
+  - `step12_staged_fast_5samples_2repeats.jsonl` — **640/640 ok rows** + summary
   - `step12_long_reduced_from_step10.jsonl` — 24 reduced LongLLMLingua rows
   - `step10_pilot_reduced_2perdataset.jsonl` + summary
+  - earlier validation run JSONLs and summaries
+- `experiments/results/` — derived CSVs/manifests/figures (`staged_pilot/` and
+  `pilot_reduced/`)
+- `docs/figures/` — committed public matplotlib figure set and hyperparameter
+  table (98 files, regenerated from the 664-trial staged analysis)
 
-It excludes the Windows `.venv` (4.96 GB), `.git`, raw downloads
-(`data/raw/`), derived results, and docs figures; those are either recreated on
-Narval or already on GitHub. The Git repository remains the source of truth.
+It excludes the Windows `.venv` (4.96 GB), `.git`, and raw dataset downloads
+(`data/raw/`); the Linux environment is recreated on Narval and the Git
+repository remains the source of truth.
 
 ## 1. Connect after Narval reopens
 
@@ -58,9 +68,9 @@ tar -xzf pcbench_narval_bundle_20261226.tar.gz
 cd Prompt_Compression_Energy_Study
 ```
 
-All work should live under `/scratch/kirmani/` (20 TB, fast, **not backed up**,
-deleted after 60 days of inactivity). Copy important results back to your
-laptop/GitHub or `/project` when done.
+All scratch work should live under `/scratch/kirmani/` (20 TB, fast, **not
+backed up**, deleted after 60 days of inactivity). Copy important results back
+to your laptop/GitHub or `/project` when done.
 
 ## 3. Check SLURM account and cluster values
 
@@ -127,19 +137,22 @@ Check that rows are all `status=ok`, the GPU backend is reported, and VRAM is
 sensible. On A100 the CPU energy backend may still be unavailable inside the
 SLURM job; GPU energy uses NVML power sampling, as configured.
 
-## 6. Resume the paused staged run
+## 6. Verify (or resume) the completed staged fast run on A100
 
-This resumes the existing 436 rows (runner skips `status=ok` keys) and runs the
-remaining 204 fast-method trials to reach 640/640:
+The local staged file already contains **640/640 ok rows**. The resume script
+uses no `--no-resume`, so on a complete file the runner skips all 640 existing
+rows, validates the file count/status, and exits successfully. If the file ever
+were incomplete, the same script would run only the missing trials.
 
 ```bash
 sbatch --account=def-XXXX deploy/narval/resume_step12.sh
 squeue -u $USER
 ```
 
-Monitor the newest `experiments/runs/narval_step12_resume_*.out`. If the job
-times out or is preempted, submit the same script again; it resumes from the
-last completed row.
+Monitor the newest `experiments/runs/narval_step12_resume_*.out`; it should
+report `total_rows=640 expected=640 ok=640 errors=0` and `[resume] SUCCESS`.
+This step is optional if the smoke test already passed; it is a convenient
+full-run A100 check.
 
 LongLLMLingua is intentionally **not** rerun here: its reduced 2 samples/dataset
 × 1 repeat set (24 rows) is already in
@@ -147,7 +160,9 @@ LongLLMLingua is intentionally **not** rerun here: its reduced 2 samples/dataset
 
 ## 7. Regenerate summaries and figures
 
-After the 640 fast rows are complete:
+The staged analysis is already included in `experiments/results/staged_pilot/`
+and `docs/figures/`. To regenerate it on Narval (for example after any A100
+rerun):
 
 ```bash
 sbatch --account=def-XXXX deploy/narval/analyze_staged.sh
@@ -163,13 +178,13 @@ From PowerShell on the laptop (adjust paths if desired):
 
 ```powershell
 scp -r computecanada:/scratch/kirmani/Prompt_Compression_Energy_Study/experiments/results/staged_pilot "C:\Users\MSI\Desktop\Experiments\Prompt_Compression_Energy_Study\experiments\results\"
-scp -r computecanada:/scratch/kirmani/Prompt_Compression_Energy_Study/experiments/runs/step12_staged_fast_5samples_2repeats.jsonl* "C:\Users\MSI\Desktop\Experiments\Prompt_Compression_Energy_Study\experiments\runs\"
 scp -r computecanada:/scratch/kirmani/Prompt_Compression_Energy_Study/docs/figures "C:\Users\MSI\Desktop\Experiments\Prompt_Compression_Energy_Study\docs\"
 ```
 
-Then update the README/figures and commit/push from the local Git repo. Raw
-JSONL and experiment results are git-ignored, so they stay local artifacts;
-only code, README, and public figures are committed.
+The completed RTX 2050 runs/results are already in the transferred bundle and
+the local Git repo; copy back any new Narval outputs. Raw JSONL and experiment
+results are git-ignored, so they stay local artifacts; only code, README, and
+public figures are committed.
 
 ## Notes / caveats
 
@@ -182,3 +197,5 @@ only code, README, and public figures are committed.
   short GPU job).
 - `/scratch` is not backed up and is purged after 60 days of inactivity; copy
   final results off Narval or to `/project`.
+- The full main-scale Step 12/13 run (100–200 examples per dataset) remains
+  pending on Narval; the current processed sets contain 30 samples/dataset.

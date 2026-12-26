@@ -77,7 +77,7 @@ A method counts as beneficial only if total measured energy or latency drops whi
 - [x] **Step 9** — `llmlingua` and `longllmlingua` with small compressor LM
 - [x] **Step 10** — reduced pilot run (2 samples/dataset × 4 datasets × 19 conditions × 1 repeat = 152 trials); full 30-sample × 3-repeat grid is documented and resumable (pending)
 - [x] **Step 11** — analyze reduced pilot (aggregation, quality retention, energy savings, matplotlib plots) + hyperparameter table
-- [ ] **Step 12** — scale to main run (100–200 examples), resumable execution
+- [ ] **Step 12** — staged scaling run completed on RTX 2050 (640 fast-method rows + 24 reduced LongLLMLingua rows = 664 trials analysed); full 100–200-example main-scale run pending on Narval
 - [ ] **Step 13** — thesis tables/figures (+ optional second target model robustness check)
 
 ## Step 1 — energy meter validation (done)
@@ -388,16 +388,71 @@ Outputs (git-ignored run artifacts under `experiments/results/pilot_reduced/`):
 - `analysis_manifest.json`
 - Unit tests: **57 passing** (5 new analysis tests: repeat medians + derived metrics, wide summary with an all-NaN metric, plot PNG generation, hyperparameter table, and end-to-end report smoke test). The real reduced-pilot analysis ran successfully on 152/152 rows.
 
+## Step 12 — staged scaling run on RTX 2050 (done; full main-scale run pending on Narval)
+
+To get more than the 2-sample reduced pilot without making the 4 GB laptop run LongLLMLingua for hours, the scaling run was staged:
+- **Fast methods** (`identity`, `head_tail`, `bm25`, `selective_context`, `llmlingua2`, `llmlingua`): 5 samples/dataset × 4 datasets × 16 conditions × 2 repeats = **640 trials**.
+- **`longllmlingua`**: **24 trials** (2 samples/dataset × 4 datasets × 3 ratios × 1 repeat) extracted from the Step 10 reduced pilot, keeping their original provenance in `experiments/runs/step12_long_reduced_from_step10.jsonl`.
+- **Combined staged analysis set:** **664 successful rows** (`status=ok`, 0 errors).
+
+```powershell
+.\.venv\Scripts\python -m pcbench.cli run --config configs/experiment_pilot.yaml `
+  --experiment-id step12_staged_fast `
+  --methods identity,head_tail,bm25,selective_context,llmlingua2,llmlingua `
+  --samples-per-dataset 5 --repeats 2 --warmups 2 `
+  --out experiments/runs/step12_staged_fast_5samples_2repeats.jsonl
+```
+
+Run facts:
+- The fast run was paused cleanly at 436/640 rows during the first session; after a Windows reboot cleared a CUDA TDR/bus-reset state, the final **204 rows completed in 1628.19 s (27.1 min)**, with **0 errors**, 436 existing rows skipped, and all 640 rows `status=ok`.
+- `gpu_backend=power_sampler` (50 Hz trapezoidal integration, enforced 45 W limit); `cpu_energy_measured=false` on Windows.
+- All 640 fast rows used `decode_mode=cuda_graph_static_cache`; peak allocated VRAM was **2531.3 MB** (below the 3.5 GB spill warning line).
+- Mixed sampling is explicit: fast methods have 5 samples/dataset × 2 repeats; LongLLMLingua has 2 samples/dataset × 1 repeat. The hyperparameter table and figure annotations show this per-method sampling.
+
+### Staged overall medians
+
+Values are medians of per-sample baseline-relative values; negative energy saving or latency improvement means worse than the uncompressed baseline. `n = 20` samples per condition for fast methods (2 repeats are first collapsed to a per-sample median; 5 samples × 4 datasets), and `n = 8` for LongLLMLingua (2 samples × 4 datasets). **Quality retention** is defined only where the baseline quality score is non-zero, so its ALL-datasets `n` is **15** for fast methods and **5** for LongLLMLingua (raw quality scores are still available for all 20/8 samples).
+
+| method | compression ratio | n | quality retention % | total-energy saving % | target-energy saving % | e2e latency improvement % | compression latency s | compression GPU energy J | compression share % | actual compression ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| identity | n/a | 20 | 100.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.00 |
+| head_tail | 0.75 | 20 | 100.00 | -6.25 | -4.94 | 3.33 | 0.03 | 0.76 | 0.70 | 0.75 |
+| head_tail | 0.50 | 20 | 100.00 | 16.73 | 18.38 | 1.53 | 0.02 | 0.55 | 0.65 | 0.50 |
+| head_tail | 0.25 | 20 | 100.00 | 30.31 | 30.55 | 12.78 | 0.02 | 0.47 | 0.49 | 0.25 |
+| bm25 | 0.75 | 20 | 100.00 | 22.80 | 23.75 | -12.70 | 0.08 | 1.65 | 1.94 | 0.75 |
+| bm25 | 0.50 | 20 | 100.00 | 14.27 | 17.03 | -27.36 | 0.08 | 1.59 | 1.60 | 0.50 |
+| bm25 | 0.25 | 20 | 100.00 | 11.66 | 14.59 | -52.78 | 0.10 | 1.95 | 4.35 | 0.25 |
+| selective_context | 0.75 | 20 | 96.75 | -33.14 | -7.01 | -81.35 | 0.77 | 18.26 | 17.11 | 0.75 |
+| selective_context | 0.50 | 20 | 100.00 | 15.44 | 27.54 | -22.63 | 0.32 | 6.49 | 9.77 | 0.50 |
+| selective_context | 0.25 | 20 | 100.00 | 19.69 | 27.83 | -27.00 | 0.54 | 10.03 | 8.23 | 0.25 |
+| llmlingua2 | 0.75 | 20 | 97.25 | 3.21 | 12.64 | -38.85 | 0.23 | 4.74 | 6.10 | 0.74 |
+| llmlingua2 | 0.50 | 20 | 87.41 | -26.09 | -11.46 | -34.22 | 0.24 | 6.95 | 10.08 | 0.50 |
+| llmlingua2 | 0.25 | 20 | 90.06 | 0.48 | 4.94 | -16.07 | 0.32 | 8.13 | 7.67 | 0.26 |
+| llmlingua | 0.75 | 20 | 91.04 | -69.46 | 21.27 | -163.90 | 2.63 | 55.34 | 44.34 | 0.69 |
+| llmlingua | 0.50 | 20 | 72.88 | -73.69 | 25.48 | -217.58 | 3.84 | 73.05 | 55.66 | 0.44 |
+| llmlingua | 0.25 | 20 | 74.55 | -66.97 | 26.64 | -213.80 | 4.33 | 71.36 | 57.96 | 0.23 |
+| longllmlingua | 0.75 | 8 | 71.43 | -257.51 | 13.04 | -895.04 | 19.67 | 200.61 | 79.31 | 0.71 |
+| longllmlingua | 0.50 | 8 | 79.78 | -193.41 | 35.36 | -896.87 | 22.82 | 163.00 | 81.81 | 0.49 |
+| longllmlingua | 0.25 | 8 | 93.12 | -155.85 | 8.04 | -1241.40 | 29.16 | 135.41 | 66.12 | 0.26 |
+
+What the larger staged run shows:
+- **Small-pilot ranking is not stable.** With 2 samples/dataset, `llmlingua2` was the only method positive at all ratios; with 5 samples/dataset it is +3.2% at 0.75, -26.1% at 0.50, and +0.5% at 0.25, with macro-quality retention 87–97% and negative median latency improvement (-16% to -39%). Output-length variation still dominates a 5-sample median; a full 100–200-example run on Narval is needed for stable estimates.
+- **`head_tail` and `bm25` look much more favorable at 5 samples/dataset.** Their overhead is tiny (0.02–0.10 s, 0.5–2.0 J), median total-energy savings are positive at most ratios (head_tail 0.25 +30.3%, bm25 0.75 +22.8%), and macro-quality retention is 100%; however bm25 latency is often worse (-12.7% to -52.8%), and these quality medians are based on 15 baseline-nonzero samples.
+- **`selective_context`** saves target energy at 0.50/0.25 (+27.5%/+27.8%) and total energy (+15.4%/+19.7%) with 100% median retention, but compressor latency makes end-to-end latency worse (-22.6%/-27.0%) and overhead dominates at 0.75 (-33.1% total energy).
+- **`llmlingua` / `longllmlingua`** confirm the central cost finding: target-model energy falls (llmlingua +21% to +27%, longllmlingua +8% to +35% median), but the compressor consumes **44–58%** and **66–82%** of total trial GPU energy respectively, producing **-67% to -74%** and **-156% to -258%** median total-energy saving and 2.6–29.2 s compressor latency (end-to-end latency improvement -164% to -1241%). LongLLMLingua's question-aware scoring remains especially expensive.
+- Because LongLLMLingua uses the smaller reused set, fast-vs-long comparisons are descriptive only. All 664 rows, per-dataset summaries (`summary_by_dataset.csv`), sample-level tables, and 96 figures are in `experiments/results/staged_pilot/` and `docs/figures/`.
+
 ## Plots and hyperparameters (matplotlib)
 
-The analysis/plotting layer is `src/pcbench/analysis/` + `scripts/analyze_results.py`:
+The analysis/plotting layer is `src/pcbench/analysis/` + `scripts/analyze_results.py`. The committed public figures under `docs/figures/` are regenerated from the staged 664-trial analysis (Step 12); the earlier reduced-pilot command from Step 11 remains valid for the historical 152-row outputs.
 
 ```powershell
 .\.venv\Scripts\python scripts\analyze_results.py `
-  --runs experiments/runs/step10_pilot_reduced_2perdataset.jsonl `
-  --out-dir experiments/results/pilot_reduced `
+  --runs experiments/runs/step12_staged_fast_5samples_2repeats.jsonl `
+         experiments/runs/step12_long_reduced_from_step10.jsonl `
+  --out-dir experiments/results/staged_pilot `
   --public-figures-dir docs/figures `
-  --experiment-id step10_pilot_reduced --warmups 1
+  --experiment-id step12_staged_pilot --warmups 2
 ```
 
 It writes:
@@ -434,9 +489,9 @@ Hyperparameter grid configured in `configs/experiment_pilot.yaml` / `configs/mod
 - `llmlingua2`: `microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank`, token-level filter only (`use_context_level_filter=false`), `rate=keep_ratio`;
 - energy: GPU `power_sampler` at 50 Hz trapezoidal integration, implausible samples rejected, 45 W enforced limit; CPU energy unavailable on Windows.
 
-### Figure gallery (reduced pilot: 2 samples/dataset, 1 repeat, all methods & ratios)
+### Figure gallery (staged run: 640 fast-method trials + 24 LongLLMLingua trials = 664)
 
-Committed PNGs under `docs/figures/` are generated from the reduced-pilot run; rerun the command above to refresh them. “Compression ratio” in the plots means the **fraction of original context tokens kept** (0.25 = strongest compression, 1.0 = uncompressed identity baseline); internal CSV/config columns keep their original `keep_ratio_*` names. In every chart the black star at ratio 1.0 is the identity baseline, the dashed line is its reference level, points are medians across samples, whiskers are IQR, and `n = 2` samples per dataset per point in this pilot.
+Committed PNGs under `docs/figures/` are generated from the staged 664-trial analysis (Step 12); rerun the command above to refresh them. “Compression ratio” in the plots means the **fraction of original context tokens kept** (0.25 = strongest compression, 1.0 = uncompressed identity baseline); internal CSV/config columns keep their original `keep_ratio_*` names. In every chart the black star at ratio 1.0 is the identity baseline, the dashed line is its reference level, points are medians across samples, and whiskers are IQR. Per-dataset points use **n = 5** for fast methods and **n = 2** for LongLLMLingua (ALL panels: n = 20 and n = 8); quality-retention panels only include samples with a non-zero baseline quality score (ALL: n = 15 fast / n = 5 LongLLMLingua). The hyperparameter table below shows the per-method sampling explicitly.
 
 **Hyperparameters set**
 
@@ -492,23 +547,30 @@ migration prep is complete and lives in [`deploy/narval/`](deploy/narval/):
 
 - `README.md` — step-by-step runbook for after Narval reopens (SSH/Duo,
   bundle transfer, SLURM account/GPU check, login-node environment setup,
-  smoke test, resume, analysis, copying results back);
+  smoke test, verification/analysis, copying results back);
 - `env_setup.sh` + `requirements-narval.txt` + `download_models.py` — create
   a Linux `.venv` on a login node and cache the three HuggingFace models onto
   scratch (A100 compute nodes have no internet);
 - `smoke_test.sh` — short 1-sample/dataset A100 GPU smoke job (`identity`,
   `head_tail`, `llmlingua2`) to validate CUDA/NVML/offline caches;
-- `resume_step12.sh` — resumes the paused staged run
-  (`step12_staged_fast_5samples_2repeats.jsonl`, 436/640 ok rows) and runs
-  the remaining 204 fast-method trials without `--no-resume`, so completed
-  rows are skipped automatically;
+- `resume_step12.sh` — resumable verification/continuation of the now-complete
+  640-row staged fast run (`step12_staged_fast_5samples_2repeats.jsonl`); on
+  the finished bundle all 640 rows are skipped, and if a run is ever
+  incomplete it fills the missing rows;
 - `analyze_staged.sh` — CPU SLURM job that combines the 640 fast rows with the
   24 reduced LongLLMLingua rows (664 total) into
   `experiments/results/staged_pilot/` and `docs/figures/`;
-- `build_bundle.py` — builds the portable transfer archive (no Windows
-  `.venv`, `.git`, raw data, or derived results). The archive is outside the
-  repo at
+- `build_bundle.py` — builds the portable transfer archive including the
+  completed raw experiment JSONLs, `experiments/results/` (both reduced and
+  staged analyses), and `docs/figures/`, while excluding the Windows `.venv`,
+  `.git`, and raw dataset downloads. The archive is outside the repo at
   `C:\Users\MSI\Desktop\Experiments\pcbench_narval_bundle_20261226.tar.gz`.
+
+The local staged run is now **complete and analysed** (640/640 fast rows ok,
+0 errors; 664-row combined analysis; regenerated figures and hyperparameter
+table). The remaining use of Narval is to validate the environment/GPU with
+the smoke test and, when ready, run the full main-scale Step 12 (100–200
+examples) and Step 13 experiments.
 
 After 2027-01-05, test `ssh computecanada` from PowerShell and follow
 [`deploy/narval/README.md`](deploy/narval/README.md). The SLURM scripts have an

@@ -35,8 +35,10 @@ if not torch.cuda.is_available():
 print("[resume] device:", torch.cuda.get_device_name(0))
 PY
 
-# No --no-resume: skip the 436 already-completed rows and run the remaining
-# 204 fast-method trials. SLURM job can be resubmitted if it hits the time limit.
+# No --no-resume: existing status=ok rows are skipped. The local staged run is
+# now complete (640/640), so on the transferred bundle this job skips all rows
+# and verifies the run on an A100; if a file is ever incomplete, it resumes the
+# missing rows. The SLURM job can be resubmitted if it hits the time limit.
 python -m pcbench.cli run \
   --config configs/experiment_pilot.yaml \
   --experiment-id step12_staged_fast \
